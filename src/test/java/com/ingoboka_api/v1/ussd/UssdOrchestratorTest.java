@@ -109,8 +109,7 @@ class UssdOrchestratorTest {
 
         String response = orchestrator.handle("s3", "+250780000099", "*477#", "4");
         assertThat(response).startsWith("END");
-        assertThat(response).contains("Mwamaze kwiyandikisha");
-        assertThat(response).contains("USSD123456");
+        assertThat(response).contains("Sign in").doesNotContain("USSD123456", "Aline Uwase");
     }
 
     @Test
@@ -132,7 +131,10 @@ class UssdOrchestratorTest {
         orchestrator.handle("s4", "+250780000088", "*477#", "4");
         orchestrator.handle("s4", "+250780000088", "*477#", "4*1");
         orchestrator.handle("s4", "+250780000088", "*477#", "4*1*Aline Uwase");
-        String response = orchestrator.handle("s4", "+250780000088", "*477#", "4*1*Aline Uwase*Gasabo");
+        assertThat(orchestrator.handle("s4", "+250780000088", "*477#", "4*1*Aline Uwase*Gasabo")).startsWith("CON").contains("1.");
+        org.mockito.Mockito.verify(registrationService, org.mockito.Mockito.never())
+                .register(any(), any(), any(), any(), any(), any());
+        String response = orchestrator.handle("s4", "+250780000088", "*477#", "4*1*Aline Uwase*Gasabo*1");
 
         assertThat(response).startsWith("END");
         assertThat(response).contains("USSD654321");
@@ -158,5 +160,24 @@ class UssdOrchestratorTest {
         orchestrator.handle("s5", "+250780000077", "*477#", "");
         String response = orchestrator.handle("s5", "+250780000077", "*477#", "1");
         assertThat(response).contains("Nta serivisi");
+    }
+    @Test
+    void cancelledRegistrationDoesNotCreateConsent() {
+        for (String text : List.of("", "4", "4*1", "4*1*Demo User", "4*1*Demo User*Gasabo")) {
+            orchestrator.handle("cancel", "+250780000088", "*477#", text);
+        }
+        assertThat(orchestrator.handle("cancel", "+250780000088", "*477#", "4*1*Demo User*Gasabo*9"))
+                .startsWith("END");
+        assertThat(sessionStore.find("cancel")).isEmpty();
+        org.mockito.Mockito.verify(registrationService, org.mockito.Mockito.never())
+                .register(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void sessionBoundToCallerAndPrivateMenuRequiresCode() {
+        orchestrator.handle("bound", "+250780000088", "*477#", "");
+        assertThat(orchestrator.handle("bound", "+250780000088", "*477#", "2")).contains("USSD");
+        assertThat(orchestrator.handle("bound", "+250780000089", "*477#", "2*123456")).startsWith("END");
+        org.mockito.Mockito.verifyNoInteractions(policyRepository, billingService);
     }
 }

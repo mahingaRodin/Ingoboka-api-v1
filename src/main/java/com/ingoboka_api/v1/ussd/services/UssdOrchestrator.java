@@ -52,16 +52,26 @@ public class UssdOrchestrator {
                 .find(sessionId)
                 .orElseGet(() -> newSession(sessionId, phone, serviceCode));
 
+        if (!phone.equals(session.getPhoneNumber()) || !serviceCode.equals(session.getServiceCode())
+                || System.currentTimeMillis() - session.getStarted() > 180_000) {
+            sessionStore.delete(sessionId);
+            return "END Ongera utangire / Start again";
+        }
         String[] parts = parseText(text);
         String input = parts.length == 0 ? "" : parts[parts.length - 1];
 
         if (!StringUtils.hasText(text)) {
+            session.getData().clear();
             session.setStep("MAIN");
             String response = UssdMessages.mainMenu(session.getLanguage());
             sessionStore.save(session);
             return response;
         }
 
+        if ("9".equals(input) && session.getStep().endsWith("CONFIRM")) {
+            sessionStore.delete(sessionId);
+            return "END Byahagaritswe / Cancelled";
+        }
         if ("0".equals(input) && !"MAIN".equals(session.getStep()) && !"LANGUAGE".equals(session.getStep())) {
             session.setStep("MAIN");
             sessionStore.save(session);
@@ -69,6 +79,9 @@ public class UssdOrchestrator {
         }
 
         String response = switch (session.getStep()) {
+            case "REGISTER_CONFIRM" -> confirmRegistration(session, input);
+            case "VERIFY" -> verify(session, input);
+            case "PAY_CONFIRM" -> "1".equals(input) ? handlePay(session, session.get("choice")) : "END Cancelled";
             case "MAIN" -> handleMain(session, input);
             case "LANGUAGE" -> handleLanguage(session, input);
             case "REGISTER_TYPE" -> handleRegisterType(session, input);
@@ -78,7 +91,12 @@ public class UssdOrchestrator {
             case "SERVICES" -> handleServices(session, input);
             case "PLANS" -> handlePlans(session, input);
             case "POLICIES" -> handlePolicies(session, input);
-            case "PAY" -> handlePay(session, input);
+            case "PAY" -> {
+                session.put("choice", input);
+                session.setStep("PAY_CONFIRM");
+                yield "rw".equals(lang(session)) ? "CON DEMO: Nta mafaranga ava kuri konti. 1. Emeza 9. Hagarika 0. Subira"
+                        : "CON DEMO: No money moves. 1. Confirm 9. Cancel 0. Back";
+            }
             default -> {
                 session.setStep("MAIN");
                 yield UssdMessages.mainMenu(session.getLanguage());
@@ -103,13 +121,11 @@ public class UssdOrchestrator {
                 session.setStep("SERVICES");
                 yield listServices(session);
             }
-            case "2" -> {
-                session.setStep("POLICIES");
-                yield listPolicies(session);
-            }
-            case "3" -> {
-                session.setStep("PAY");
-                yield listPayOptions(session);
+            case "2", "3" -> {
+                session.put("action", input);
+                session.setStep("VERIFY");
+                yield "rw".equals(lang(session)) ? "CON Koresha kode ya USSD iri muri konti yawe. Ntukoreshe PIN. 0. Subira"
+                        : "CON Enter the USSD code from your signed-in dashboard. Never enter a payment PIN. 0. Back";
             }
             case "4" -> startRegistration(session);
             case "5" -> UssdMessages.help(lang(session));
@@ -119,6 +135,16 @@ public class UssdOrchestrator {
             }
             default -> UssdMessages.invalidOption(lang(session));
         };
+    }
+
+    private String verify(UssdSession session, String input) {
+        if (!registrationService.verifyAccess(session.getPhoneNumber(), input)) return "END Kode si yo / Invalid code";
+        if ("2".equals(session.get("action"))) {
+            session.setStep("POLICIES");
+            return listPolicies(session);
+        }
+        session.setStep("PAY");
+        return listPayOptions(session);
     }
 
     private String handleLanguage(UssdSession session, String input) {
@@ -138,8 +164,7 @@ public class UssdOrchestrator {
     private String startRegistration(UssdSession session) {
         Optional<UssdRegistration> existing = registrationService.findByPhone(session.getPhoneNumber());
         if (existing.isPresent()) {
-            UssdRegistration reg = existing.get();
-            return UssdMessages.alreadyRegistered(lang(session), reg.getReferenceCode(), reg.getFullName());
+            return "END Injira muri konti / Sign in to continue";
         }
         session.setStep("REGISTER_TYPE");
         return UssdMessages.registrationTypePrompt(lang(session));
@@ -185,6 +210,16 @@ public class UssdOrchestrator {
         if (!StringUtils.hasText(input) || input.length() < 2) {
             return UssdMessages.askDistrict(lang(session));
         }
+        session.put("district", input.trim());
+        session.setStep("REGISTER_CONFIRM");
+        return "rw".equals(lang(session))
+                ? "CON DEMO: Wemera ko dukoresha izina, telefoni n’akarere mu kwiyandikisha? 1. Yego 9. Oya 0. Subira 5. Ubufasha"
+                : "CON DEMO: Allow use of name, phone and district to register? 1. Confirm 9. Cancel 0. Back 5. Help";
+    }
+
+    private String confirmRegistration(UssdSession session, String input) {
+        if ("5".equals(input)) return UssdMessages.help(lang(session));
+        if (!"1".equals(input)) return "END Byahagaritswe / Cancelled";
         try {
             UssdRegistrationType type = UssdRegistrationType.valueOf(session.get("regType"));
             UssdRegistration reg = registrationService.register(
@@ -192,7 +227,7 @@ public class UssdOrchestrator {
                     type,
                     session.get("fullName"),
                     session.get("businessName"),
-                    input.trim(),
+                    session.get("district"),
                     session.getLanguage());
             String display = type == UssdRegistrationType.BUSINESS && session.get("businessName") != null
                     ? session.get("businessName")
@@ -259,30 +294,9 @@ public class UssdOrchestrator {
         if (planId == null) {
             return UssdMessages.invalidOption(lang(session));
         }
-        if (!registrationService.isRegistered(session.getPhoneNumber())
-                && userRepository.findByPhoneNumber(session.getPhoneNumber()).isEmpty()) {
-            return UssdMessages.mustRegister(lang(session));
-        }
-        try {
-            ApplicationResponse app = enrollmentService.createAgentAssistedApplication(
-                    session.getPhoneNumber(), UUID.fromString(planId));
-            String productName = "cover";
-            String productId = session.get("productId");
-            if (productId != null) {
-                productName = productRepository
-                        .findById(UUID.fromString(productId))
-                        .map(InsuranceProduct::getName)
-                        .orElse(productName);
-            }
-            return UssdMessages.enrollSuccess(
-                    lang(session),
-                    shorten(productName, 24),
-                    app.getApplicationReference() != null
-                            ? app.getApplicationReference()
-                            : app.getId().toString());
-        } catch (BusinessException ex) {
-            return "END " + shorten(ex.getMessage(), 120);
-        }
+        // Product terms and sharing authorization must be reviewed before submission.
+        return "rw".equals(lang(session)) ? "END Injira muri Ingoboka usome amasezerano kandi usabe ubwishingizi."
+                : "END Sign in to Ingoboka to review this plan and authorize your application.";
     }
 
     private String listPolicies(UssdSession session) {
@@ -317,7 +331,8 @@ public class UssdOrchestrator {
         if (profile.isEmpty()) {
             return UssdMessages.mustRegister(lang(session));
         }
-        List<Policy> policies = policyRepository.findByCitizenProfileIdOrderByCreatedAtDesc(profile.get().getId());
+        List<Policy> policies = policyRepository.findByCitizenProfileIdOrderByCreatedAtDesc(profile.get().getId())
+                .stream().filter(p -> p.getStatus() == com.ingoboka_api.v1.common.enums.PolicyStatus.PENDING_PAYMENT).toList();
         if (policies.isEmpty()) {
             return UssdMessages.noPremiumDue(lang(session));
         }

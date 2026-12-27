@@ -229,11 +229,7 @@ public class AuthServiceImpl implements AuthService {
                         user.getPhoneNumber(),
                         variables);
             }
-            case LOG -> log.info(
-                    "DEV OTP for phone {} (email {}): {}",
-                    user.getPhoneNumber(),
-                    user.getEmail(),
-                    otp);
+            case LOG -> log.info("Local OTP generated. Delivery suppressed.");
         }
     }
 
@@ -595,10 +591,10 @@ public class AuthServiceImpl implements AuthService {
         String refreshToken = createRefreshToken(user);
         long expiresMinutes = jwtProperties.getAccessTokenExpirationMinutes();
         String primaryRole = user.getRoles().stream().findFirst().map(Role::getCode).orElse(RoleCodes.CITIZEN);
-        boolean consentGiven = consentRepository
-                .findByUserIdAndConsentTypeAndGrantedTrueAndRevokedAtIsNull(
-                        user.getId(), ConsentType.DATA_PROCESSING)
-                .isPresent();
+        boolean consentGiven = java.util.stream.Stream.of(ConsentType.DATA_PROCESSING, ConsentType.PRIVACY_POLICY,
+                        ConsentType.TERMS_OF_SERVICE)
+                .allMatch(type -> consentRepository.findByUserIdAndConsentTypeAndGrantedTrueAndRevokedAtIsNull(
+                        user.getId(), type).isPresent());
         boolean isCitizen = user.getRoles().stream().anyMatch(role -> RoleCodes.CITIZEN.equals(role.getCode()));
         boolean requiresEmailVerification = !isCitizen && !user.isEmailVerified();
         boolean accountActive = user.getStatus() == UserStatus.ACTIVE

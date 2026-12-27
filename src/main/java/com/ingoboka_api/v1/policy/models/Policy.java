@@ -22,6 +22,8 @@ import lombok.Setter;
 @Table(name = "policies")
 public class Policy {
 
+    private boolean demo;
+
     @Id
     private UUID id;
 

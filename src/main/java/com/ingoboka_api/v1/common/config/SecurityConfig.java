@@ -35,8 +35,6 @@ public class SecurityConfig {
         "/api/v1/ussd/**",
         "/api/v1/policies/verify/**",
         "/api/v1/verify/**",
-        "/api/v1/payments/webhooks/**",
-        "/api/v1/payments/sandbox/**",
         "/api/v1/platform/config",
         "/swagger-ui.html",
         "/swagger-ui/**",

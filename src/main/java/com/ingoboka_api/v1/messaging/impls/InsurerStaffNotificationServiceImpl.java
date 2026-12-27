@@ -104,7 +104,7 @@ public class InsurerStaffNotificationServiceImpl implements InsurerStaffNotifica
                 emailVars.putIfAbsent("fullName", staff.getFirstName() + " " + staff.getLastName());
                 notificationService.sendTemplatedEmail(staff.getEmail(), templateName, emailVars);
             } catch (Exception ex) {
-                log.warn("Failed to send {} email to {}: {}", context, staff.getEmail(), ex.getMessage());
+                log.warn("Staff notification failed for {}", context);
             }
         }
     }

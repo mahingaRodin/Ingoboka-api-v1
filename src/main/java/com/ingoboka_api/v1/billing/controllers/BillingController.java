@@ -41,6 +41,7 @@ public class BillingController {
         return ApiResponse.ok("Payment initiated", billingService.initiatePayment(request));
     }
 
+    @PreAuthorize("hasRole('CITIZEN')")
     @PostMapping("/webhooks/{provider}")
     @Operation(summary = "Payment provider webhook", description = "Idempotent callback processing for sandbox/real providers")
     public ApiResponse<PaymentResponse> paymentWebhook(
@@ -48,6 +49,7 @@ public class BillingController {
         return ApiResponse.ok("Webhook processed", billingService.processWebhook(provider, request));
     }
 
+    @PreAuthorize("hasRole('CITIZEN')")
     @PostMapping("/webhooks/momo")
     @Operation(
             summary = "MTN MoMo sandbox webhook",

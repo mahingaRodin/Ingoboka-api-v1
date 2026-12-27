@@ -101,7 +101,7 @@ public final class UssdMessages {
                     + type
                     + ")\nRef: "
                     + reference
-                    + "\nSMS yoherejwe.";
+                    + "\nNi igerageza gusa. Nta bwishingizi bwatanzwe.";
         }
         return "END Registration successful!\n"
                 + name
@@ -109,7 +109,7 @@ public final class UssdMessages {
                 + type
                 + ")\nRef: "
                 + reference
-                + "\nSMS sent.";
+                + "\nDemo only. No insurance issued.";
     }
 
     public static String mustRegister(String language) {

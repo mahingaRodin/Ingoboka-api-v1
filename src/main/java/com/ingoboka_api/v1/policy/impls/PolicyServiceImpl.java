@@ -61,6 +61,8 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
 
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+
     private final PolicyRepository policyRepository;
     private final PolicyMemberRepository policyMemberRepository;
     private final PolicyDocumentRepository policyDocumentRepository;
@@ -79,6 +81,9 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
     @Override
     @Transactional
     public PolicyResponse issueFromApprovedApplication(PolicyApplication application) {
+        if (application.getStatus() != com.ingoboka_api.v1.common.enums.ApplicationStatus.APPROVED) {
+            throw new BusinessException("Only approved applications can be issued");
+        }
         if (policyRepository.existsByApplicationId(application.getId())) {
             return toResponse(policyRepository.findByApplicationId(application.getId()).orElseThrow());
         }
@@ -86,7 +91,8 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
         Instant now = Instant.now();
         Policy policy = new Policy();
         policy.setId(UUID.randomUUID());
-        policy.setPolicyNumber(generatePolicyNumber());
+        policy.setDemo(demoMode.enabled());
+        policy.setPolicyNumber((demoMode.enabled() ? "DEMO-" : "") + generatePolicyNumber());
         policy.setOrganizationId(application.getOrganizationId());
         policy.setApplicationId(application.getId());
         policy.setCitizenProfileId(application.getCitizenProfileId());
@@ -108,7 +114,7 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
     @Transactional
     public void activatePolicy(UUID policyId) {
         Policy policy = policyRepository
-                .findById(policyId)
+                .findLockedById(policyId)
                 .orElseThrow(() -> new BusinessException("Policy not found"));
         if (policy.getStatus() != PolicyStatus.PENDING_PAYMENT) {
             throw new BusinessException("Policy is not awaiting payment");
@@ -173,14 +179,19 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
                 .map(Organization::getName)
                 .orElse("Partner Insurer");
 
-        boolean valid = policy.getStatus() == PolicyStatus.ACTIVE
-                || policy.getStatus() == PolicyStatus.GRACE_PERIOD;
+        PolicyStatus status = effectiveStatus(policy);
+        boolean demo = isDemoPolicy(policy);
+        boolean valid = !demo && (status == PolicyStatus.ACTIVE || status == PolicyStatus.GRACE_PERIOD)
+                && policy.getStartDate() != null && policy.getEndDate() != null
+                && !policy.getStartDate().isAfter(LocalDate.now(java.time.ZoneId.of("Africa/Kigali")));
 
         return PolicyVerificationResponse.builder()
+                .verifiedAt(Instant.now())
+                .demo(demo)
                 .policyNumber(policy.getPolicyNumber())
                 .productName(resolveProductName(policy.getProductPlanId()))
                 .insurerName(insurerName)
-                .status(policy.getStatus())
+                .status(effectiveStatus(policy))
                 .startDate(policy.getStartDate())
                 .endDate(policy.getEndDate())
                 .insurerCode(insurerCode)
@@ -216,7 +227,7 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
     @Transactional(readOnly = true)
     public Policy requirePolicyForPayment(UUID policyId, UUID citizenProfileId) {
         Policy policy = policyRepository
-                .findById(policyId)
+                .findLockedById(policyId)
                 .orElseThrow(() -> new BusinessException("Policy not found"));
         if (!policy.getCitizenProfileId().equals(citizenProfileId)) {
             throw new BusinessException("Policy does not belong to this citizen");
@@ -321,7 +332,7 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
                 .applicationId(policy.getApplicationId())
                 .citizenProfileId(policy.getCitizenProfileId())
                 .productPlanId(policy.getProductPlanId())
-                .status(policy.getStatus())
+                .status(effectiveStatus(policy))
                 .premiumAmount(policy.getPremiumAmount())
                 .premiumFrequency(policy.getPremiumFrequency())
                 .startDate(policy.getStartDate())
@@ -396,6 +407,21 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
         return user.getOrganizationId();
     }
 
+    private boolean isDemoPolicy(Policy policy) {
+        return policy.isDemo() || demoMode.enabled() || policy.getPolicyNumber().startsWith("DEMO-")
+                || policy.getPolicyNumber().startsWith("ING-DEMO-");
+    }
+
+    static PolicyStatus effectiveStatus(Policy policy) {
+        PolicyStatus status = policy.getStatus();
+        if ((status == PolicyStatus.ACTIVE || status == PolicyStatus.GRACE_PERIOD)
+                && policy.getEndDate() != null
+                && policy.getEndDate().isBefore(LocalDate.now(java.time.ZoneId.of("Africa/Kigali")))) {
+            return PolicyStatus.EXPIRED;
+        }
+        return status;
+    }
+
     private String generatePolicyNumber() {
         return "POL-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     }
@@ -414,12 +440,13 @@ public class PolicyServiceImpl implements PolicyService, PolicyIssuanceService {
                         .getUserId())
                 .orElseThrow(() -> new BusinessException("Policy holder not found"));
         return PolicyCardResponse.builder()
+                .demo(isDemoPolicy(policy))
                 .policyId(policy.getId())
                 .policyNumber(policy.getPolicyNumber())
                 .holderName(holder.getFirstName() + " " + holder.getLastName())
                 .productName(resolveProductName(policy.getProductPlanId()))
                 .insurerName(resolveInsurerName(policy.getOrganizationId()))
-                .status(policy.getStatus())
+                .status(effectiveStatus(policy))
                 .premium(policy.getPremiumAmount())
                 .coverageAmount(resolveCoverageAmount(policy.getProductPlanId()))
                 .currency("RWF")

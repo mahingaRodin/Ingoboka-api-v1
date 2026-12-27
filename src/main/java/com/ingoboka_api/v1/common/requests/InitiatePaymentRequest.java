@@ -12,6 +12,7 @@ public class InitiatePaymentRequest {
     private UUID applicationId;
 
     private BigDecimal amount;
+    private String currency;
 
     private String idempotencyKey;
 

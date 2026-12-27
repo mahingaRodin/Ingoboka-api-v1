@@ -32,7 +32,7 @@ public class PlatformAdminSeeder implements ApplicationRunner {
     private final OrganizationRepository organizationRepository;
     private final PasswordEncoder passwordEncoder;
 
-    @Value("${ingoboka.seed.platform-admin.enabled:true}")
+    @Value("${ingoboka.seed.platform-admin.enabled:false}")
     private boolean seedEnabled;
 
     @Value("${ingoboka.seed.platform-admin.email:agressive.one04@gmail.com}")
@@ -41,7 +41,7 @@ public class PlatformAdminSeeder implements ApplicationRunner {
     @Value("${ingoboka.seed.platform-admin.phone:+250794415318}")
     private String adminPhone;
 
-    @Value("${ingoboka.seed.platform-admin.password:admin@123}")
+    @Value("${ingoboka.seed.platform-admin.password:}")
     private String adminPassword;
 
     @Override
@@ -51,6 +51,7 @@ public class PlatformAdminSeeder implements ApplicationRunner {
             return;
         }
 
+        if (adminPassword == null || adminPassword.isBlank()) throw new IllegalStateException("Set admin password");
         if (userRepository.existsByEmailIgnoreCase(adminEmail)) {
             return;
         }
@@ -80,7 +81,7 @@ public class PlatformAdminSeeder implements ApplicationRunner {
         admin.getRoles().add(platformAdminRole);
 
         userRepository.save(admin);
-        log.info("Seeded platform administrator {}", adminEmail);
+        log.info("Seeded platform administrator");
     }
 
     private Organization createPlatformOrganization() {

@@ -27,6 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "USSD", description = "Africa's Talking USSD sandbox adapter (*477#) — DEMO/SANDBOX")
 public class UssdGatewayController {
 
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+
     private final UssdOrchestrator ussdOrchestrator;
 
     @Value("${ingoboka.ussd.enabled:true}")
@@ -49,7 +51,8 @@ public class UssdGatewayController {
             @RequestParam(value = "serviceCode", required = false) String serviceCode,
             @RequestParam(value = "text", required = false) String text,
             @RequestHeader(value = "X-Ussd-Api-Key", required = false) String apiKey) {
-        if (!ussdEnabled) {
+        // This adapter includes synthetic registration and payment menus.
+        if (!ussdEnabled || !demoMode.enabled()) {
             return "END USSD disabled";
         }
         if (StringUtils.hasText(gatewayApiKey) && !gatewayApiKey.equals(apiKey)) {
@@ -61,25 +64,20 @@ public class UssdGatewayController {
         }
 
         String code = StringUtils.hasText(serviceCode) ? serviceCode : configuredServiceCode;
-        log.info(
-                "USSD callback session={} phone={} code={} text={}",
-                sessionId,
-                phoneNumber,
-                code,
-                text);
+
         try {
             String response =
                     ussdOrchestrator.handle(sessionId, phoneNumber, code, text != null ? text : "");
             if (!StringUtils.hasText(response)
                     || !(response.startsWith("CON") || response.startsWith("END"))) {
-                log.error("Invalid USSD response (must start with CON/END): {}", response);
+                log.error("Invalid USSD response format");
                 return "END Temporary error. Dial again.";
             }
-            log.info("USSD response session={} body={}", sessionId, response.replace('\n', '|'));
+
             return response;
         } catch (Exception ex) {
             // Never return JSON to Africa's Talking — phone shows "technical problems".
-            log.error("USSD handler failed session={}: {}", sessionId, ex.getMessage(), ex);
+            log.error("USSD handler failed");
             return "END Temporary error. Dial again.";
         }
     }
@@ -93,6 +91,7 @@ public class UssdGatewayController {
             @RequestParam(required = false, defaultValue = "") String text,
             @RequestParam(required = false) String serviceCode,
             @RequestHeader(value = "X-Ussd-Api-Key", required = false) String apiKey) {
+        demoMode.requireDemo();
         return callback(
                 sessionId,
                 phoneNumber,

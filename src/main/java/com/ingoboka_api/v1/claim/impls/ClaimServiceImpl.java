@@ -99,6 +99,10 @@ public class ClaimServiceImpl implements ClaimService {
     private final InsurerStaffNotificationService insurerStaffNotificationService;
     private final AuditComplianceService auditComplianceService;
     private final UserRepository userRepository;
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+    private static final byte[] SAMPLE = "DEMO: synthetic accident report. No personal information."
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
     private final DocumentStorageService documentStorageService;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -294,6 +298,10 @@ public class ClaimServiceImpl implements ClaimService {
                 .orElseThrow(() -> new BusinessException("Claim not found"));
         assertTenantAccess(claim);
 
+        if (request.getStatus() == ClaimStatus.PAID || request.getStatus() == ClaimStatus.PAYMENT_PROCESSING) {
+            throw new BusinessException("Separate settlement confirmation is required");
+        }
+        requireOpenReview(claim);
         if (request.getStatus() == ClaimStatus.DRAFT) {
             throw new BusinessException("Cannot move claim back to draft");
         }
@@ -301,6 +309,7 @@ public class ClaimServiceImpl implements ClaimService {
 
         UUID actorId = SecurityUtils.currentUser().getUserId();
         transitionStatus(claim, request.getStatus(), request.getReason(), actorId);
+        auditComplianceService.log("CLAIM_STATUS_CHANGED", "CLAIM", claimId, request.getStatus().name());
         claim.setUpdatedAt(Instant.now());
         claimRepository.save(claim);
         notifyClaimholder(claim, "CLAIM_STATUS_CHANGE", Map.of(
@@ -320,6 +329,7 @@ public class ClaimServiceImpl implements ClaimService {
                 .orElseThrow(() -> new BusinessException("Claim not found"));
         assertTenantAccess(claim);
 
+        requireOpenReview(claim);
         if (claimDecisionRepository.findByClaimId(claimId).isPresent()) {
             throw new BusinessException("Decision already recorded for this claim");
         }
@@ -357,20 +367,6 @@ public class ClaimServiceImpl implements ClaimService {
                 "decision", decisionLabel,
                 "notes", request.getReason() != null ? request.getReason() : ""));
         notifyInsurerStaffDecision(claim, decisionLabel, request.getReason());
-        if (request.getDecision() == ClaimDecisionType.APPROVED
-                || request.getDecision() == ClaimDecisionType.PARTIAL) {
-            notifyClaimholder(claim, "PAYOUT_READY", Map.of(
-                    "policyNumber",
-                    policyRepository
-                            .findById(claim.getPolicyId())
-                            .map(p -> p.getPolicyNumber())
-                            .orElse(""),
-                    "amount",
-                    request.getApprovedAmount() != null
-                            ? request.getApprovedAmount().toPlainString()
-                            : claim.getClaimedAmount().toPlainString(),
-                    "currency", "RWF"));
-        }
         AuditOutcome outcome = request.getDecision() == ClaimDecisionType.REJECTED
                 ? AuditOutcome.FAILED
                 : AuditOutcome.SUCCESS;
@@ -392,10 +388,16 @@ public class ClaimServiceImpl implements ClaimService {
                 .orElseThrow(() -> new BusinessException("Claim not found"));
         assertCanAccessClaim(claim);
 
+        if (demoMode.enabled() && (!"DEMO_EVIDENCE".equals(request.getDocumentType())
+                || !("claims/" + claimId + "/sample.txt").equals(request.getObjectKey()))) {
+            throw new BusinessException("Use the supplied demonstration file");
+        }
         ClaimDocument document = new ClaimDocument();
         document.setId(UUID.randomUUID());
         document.setClaimId(claimId);
         document.setDocumentType(request.getDocumentType());
+        if (request.getObjectKey() == null || !request.getObjectKey().startsWith("claims/" + claimId + "/")
+                || request.getObjectKey().contains("..")) throw new BusinessException("Invalid evidence reference");
         document.setObjectKey(request.getObjectKey());
         document.setMimeType(request.getMimeType());
         document.setSizeBytes(request.getSizeBytes());
@@ -412,8 +414,32 @@ public class ClaimServiceImpl implements ClaimService {
     @Override
     @Transactional
     public List<ClaimDocumentResponse> uploadDocuments(UUID claimId, MultipartFile[] files) {
+        Claim target = claimRepository.findById(claimId).orElseThrow(() -> new BusinessException("Claim not found"));
+        assertCanAccessClaim(target);
         if (files == null || files.length == 0) {
             throw new BusinessException("At least one file is required");
+        }
+        if (demoMode.enabled()) {
+            try {
+                if (files.length != 1 || files[0].getSize() != SAMPLE.length
+                        || !java.util.Arrays.equals(SAMPLE, files[0].getBytes())) {
+                    throw new BusinessException("Only the synthetic sample is accepted");
+                }
+            } catch (IOException ex) {
+                throw new BusinessException("Unable to read sample");
+            }
+            AttachClaimDocumentRequest sample = new AttachClaimDocumentRequest();
+            sample.setDocumentType("DEMO_EVIDENCE");
+            sample.setObjectKey("claims/" + claimId + "/sample.txt");
+            sample.setMimeType("text/plain");
+            sample.setSizeBytes((long) SAMPLE.length);
+            sample.setChecksum(HashUtils.sha256(SAMPLE));
+            var result = attachDocument(claimId, sample);
+            if (target.getStatus() == ClaimStatus.INFORMATION_REQUIRED) {
+                transitionStatus(target, ClaimStatus.UNDER_REVIEW, "Sample evidence supplied", SecurityUtils.currentUser().getUserId());
+            }
+            auditComplianceService.log("DEMO_EVIDENCE_ADDED", "CLAIM", claimId, "Sample only");
+            return List.of(result);
         }
         List<ClaimDocumentResponse> uploadedDocuments = new java.util.ArrayList<>();
         for (MultipartFile file : files) {
@@ -479,6 +505,10 @@ public class ClaimServiceImpl implements ClaimService {
         if (!document.getClaimId().equals(claimId)) {
             throw new BusinessException("Document not found for this claim");
         }
+        if (demoMode.enabled() && "DEMO_EVIDENCE".equals(document.getDocumentType())) {
+            return new DocumentContent(new com.ingoboka_api.v1.document.model.StoredObject(
+                    new ByteArrayInputStream(SAMPLE), "text/plain", SAMPLE.length), "sample.txt");
+        }
         return new DocumentContent(
                 documentStorageService.open(document.getObjectKey()),
                 extractDocumentFileName(document.getObjectKey()));
@@ -530,6 +560,7 @@ public class ClaimServiceImpl implements ClaimService {
         appeal.setStatus(AppealStatus.SUBMITTED);
         appeal.setSubmittedAt(now);
         claimAppealRepository.save(appeal);
+        auditComplianceService.log("CLAIM_APPEALED", "CLAIM", claimId, "Appeal submitted");
         return toAppealResponse(appeal);
     }
 
@@ -540,7 +571,10 @@ public class ClaimServiceImpl implements ClaimService {
         if (!policy.getCitizenProfileId().equals(citizenProfileId)) {
             throw new BusinessException("Policy does not belong to this citizen");
         }
-        if (policy.getStatus() != PolicyStatus.ACTIVE && policy.getStatus() != PolicyStatus.GRACE_PERIOD) {
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("Africa/Kigali"));
+        if (policy.getStartDate() == null || policy.getEndDate() == null || policy.getStartDate().isAfter(today)
+                || policy.getEndDate().isBefore(today)
+                || (policy.getStatus() != PolicyStatus.ACTIVE && policy.getStatus() != PolicyStatus.GRACE_PERIOD)) {
             throw new BusinessException("Claims can only be filed against active policies");
         }
         return policy;
@@ -613,9 +647,6 @@ public class ClaimServiceImpl implements ClaimService {
         if (claim.getStatus() == ClaimStatus.DRAFT) {
             throw new BusinessException("Access denied to this claim");
         }
-        if (user.hasRole(RoleCodes.PLATFORM_ADMIN)) {
-            return;
-        }
         if (!claim.getOrganizationId().equals(user.getOrganizationId())) {
             throw new BusinessException("Claim is outside your tenant");
         }
@@ -645,11 +676,18 @@ public class ClaimServiceImpl implements ClaimService {
         return "CLM-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     }
 
+    private void requireOpenReview(Claim claim) {
+        if (claim.getStatus() != ClaimStatus.SUBMITTED && claim.getStatus() != ClaimStatus.UNDER_REVIEW
+                && claim.getStatus() != ClaimStatus.INFORMATION_REQUIRED) {
+            throw new BusinessException("Claim is not open for review");
+        }
+    }
+
     private void requireDecisionReason(ClaimStatus status, String reason) {
         if (!requiresDecisionReason(status)) {
             return;
         }
-        if (reason == null || reason.isBlank()) {
+        if (reason == null || reason.trim().length() < 8) {
             throw new BusinessException("A reason is required for this claim decision");
         }
     }

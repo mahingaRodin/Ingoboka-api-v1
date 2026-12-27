@@ -51,6 +51,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class BillingServiceImpl implements BillingService {
 
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+
     private final PaymentRepository paymentRepository;
     private final PaymentEventRepository paymentEventRepository;
     private final PremiumScheduleRepository premiumScheduleRepository;
@@ -70,6 +72,7 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public PaymentResponse initiatePayment(InitiatePaymentRequest request) {
+        demoMode.requireDemo();
         CitizenProfile profile = requireMyProfile();
         UUID policyId = resolvePolicyId(request, profile);
         Policy policy = policyService.requirePolicyForPayment(policyId, profile.getId());
@@ -87,6 +90,10 @@ public class BillingServiceImpl implements BillingService {
         });
 
         BigDecimal payAmount = request.getAmount() != null ? request.getAmount() : policy.getPremiumAmount();
+        if (payAmount.compareTo(policy.getPremiumAmount()) != 0
+                || (request.getCurrency() != null && !"RWF".equals(request.getCurrency()))) {
+            throw new BusinessException("Payment must match the premium in RWF");
+        }
         if (payAmount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessException("Payment amount must be positive");
         }
@@ -111,7 +118,8 @@ public class BillingServiceImpl implements BillingService {
         PaymentInitiationResult initiation = adapter.initiate(payment, request, payerPhone);
         payment.setProviderReference(initiation.getProviderReference());
         paymentRepository.save(payment);
-
+        auditComplianceService.log(AuditOutcome.PENDING, "PAYMENT_INITIATED", "PAYMENT",
+                payment.getId(), "Awaiting simulated confirmation");
         return toResponse(payment, initiation);
     }
 
@@ -119,6 +127,7 @@ public class BillingServiceImpl implements BillingService {
     @Transactional
     public PaymentResponse initiatePaymentForCitizen(
             UUID citizenProfileId, UUID policyId, String provider, String payerPhone) {
+        demoMode.requireDemo();
         InitiatePaymentRequest request = new InitiatePaymentRequest();
         request.setPolicyId(policyId);
         request.setProvider(provider != null ? provider : SandboxPaymentAdapter.CODE);
@@ -163,6 +172,7 @@ public class BillingServiceImpl implements BillingService {
         Payment payment = paymentRepository
                 .findById(paymentId)
                 .orElseThrow(() -> new BusinessException("Payment not found"));
+        policyService.getPolicy(payment.getPolicyId());
         return PaymentStatusResponse.builder()
                 .id(payment.getId())
                 .status(payment.getStatus())
@@ -198,6 +208,12 @@ public class BillingServiceImpl implements BillingService {
         PaymentWebhookRequest mapped = new PaymentWebhookRequest();
         mapped.setProviderReference(request.getExternalId());
         mapped.setStatus(normalizedStatus);
+        mapped.setCurrency(request.getCurrency());
+        try {
+            if (request.getAmount() != null) mapped.setAmount(new BigDecimal(request.getAmount()));
+        } catch (NumberFormatException ex) {
+            throw new BusinessException("Invalid callback amount");
+        }
         mapped.setIdempotencyKey(idempotencyKey);
         return processWebhook(MomoSandboxPaymentAdapter.CODE, mapped);
     }
@@ -225,17 +241,32 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public PaymentResponse processWebhook(String provider, PaymentWebhookRequest request) {
-        if (paymentEventRepository.findByIdempotencyKey(request.getIdempotencyKey()).isPresent()) {
-            Payment payment = paymentRepository
-                    .findByProviderReference(request.getProviderReference())
-                    .orElseThrow(() -> new BusinessException("Payment not found"));
+        demoMode.requireDemo();
+        if (!StringUtils.hasText(request.getProviderReference()) || !StringUtils.hasText(request.getStatus())
+                || !StringUtils.hasText(request.getIdempotencyKey())) throw new BusinessException("Incomplete callback");
+        Payment payment = paymentRepository.findByProviderReference(request.getProviderReference())
+                .filter(p -> p.getCitizenProfileId().equals(requireMyProfile().getId()))
+                .orElseThrow(() -> new BusinessException("Payment not found"));
+        if (!payment.getProvider().equalsIgnoreCase(provider)
+                || (request.getAmount() != null && payment.getAmount().compareTo(request.getAmount()) != 0)
+                || (request.getCurrency() != null && !payment.getCurrency().equals(request.getCurrency()))) {
+            throw new BusinessException("Callback does not match payment");
+        }
+        var prior = paymentEventRepository.findByIdempotencyKey(request.getIdempotencyKey());
+        if (prior.isPresent()) {
+            if (!prior.get().getPaymentId().equals(payment.getId())
+                    || !prior.get().getEventType().equalsIgnoreCase("WEBHOOK_" + request.getStatus())) {
+                throw new BusinessException("Conflicting callback reference");
+            }
             return toResponse(payment);
         }
-
-        Payment payment = paymentRepository
-                .findByProviderReference(request.getProviderReference())
-                .orElseThrow(() -> new BusinessException("Payment not found"));
-
+        if (payment.getStatus() != PaymentStatus.PENDING) return toResponse(payment);
+        Policy policy = policyService.requirePolicyForPayment(payment.getPolicyId(), payment.getCitizenProfileId());
+        if (!payment.getOrganizationId().equals(policy.getOrganizationId())
+                || payment.getAmount().compareTo(policy.getPremiumAmount()) != 0
+                || !"RWF".equals(payment.getCurrency())) {
+            throw new BusinessException("Payment mismatch requires review");
+        }
         Instant now = Instant.now();
         PaymentEvent event = new PaymentEvent();
         event.setId(UUID.randomUUID());
@@ -250,9 +281,10 @@ public class BillingServiceImpl implements BillingService {
             payment.setStatus(PaymentStatus.SUCCESS);
             payment.setCompletedAt(now);
             paymentRepository.save(payment);
-            markPremiumSchedulePaid(payment, now);
             policyIssuanceService.activatePolicy(payment.getPolicyId());
             onPaymentSuccess(payment);
+            markPremiumSchedulePaid(payment, now);
+            auditComplianceService.log("POLICY_ACTIVATED", "POLICY", payment.getPolicyId(), "Demo payment confirmed");
         } else if ("FAILED".equalsIgnoreCase(request.getStatus())) {
             payment.setStatus(PaymentStatus.FAILED);
             payment.setCompletedAt(now);

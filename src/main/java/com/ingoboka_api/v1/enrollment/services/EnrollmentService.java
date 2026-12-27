@@ -34,5 +34,6 @@ public interface EnrollmentService {
 
     ApplicationResponse reviewApplication(UUID applicationId, ReviewApplicationRequest request);
 
-    ApplicationResponse createAgentAssistedApplication(String citizenPhone, UUID productPlanId);
+    ApplicationResponse createAgentAssistedApplication(String citizenPhone, UUID productPlanId,
+            com.ingoboka_api.v1.common.requests.ApplicationConsent acceptance);
 }

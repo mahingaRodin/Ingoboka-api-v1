@@ -48,6 +48,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class CustomerProfileServiceImpl implements CustomerProfileService {
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+    private final com.ingoboka_api.v1.audit.services.AuditComplianceService consentAudit;
 
     private static final int MAX_DEPENDANT_AGE = 18;
 
@@ -224,7 +226,7 @@ public class CustomerProfileServiceImpl implements CustomerProfileService {
         consent.setVersion(request.getVersion());
         consent.setGranted(true);
         consent.setGrantedAt(now);
-        consent.setIpAddress(ipAddress);
+        consentAudit.log("CONSENT_GRANTED", "CONSENT", consent.getId(), request.getConsentType().name());
         consent.setCreatedAt(now);
         return toConsentResponse(consentRepository.save(consent));
     }
@@ -247,6 +249,7 @@ public class CustomerProfileServiceImpl implements CustomerProfileService {
                 .orElseThrow(() -> new BusinessException("Active consent not found"));
         consent.setGranted(false);
         consent.setRevokedAt(Instant.now());
+        consentAudit.log("CONSENT_WITHDRAWN", "CONSENT", consent.getId(), consent.getConsentType().name());
         consentRepository.save(consent);
     }
 
@@ -372,23 +375,32 @@ public class CustomerProfileServiceImpl implements CustomerProfileService {
     @Override
     @Transactional
     public ConsentResponse grantFrontendConsent(FrontendConsentRequest request, String ipAddress) {
-        ConsentResponse last = null;
+        if (!request.isPrivacyAccepted() || !request.isTermsAccepted() || !request.isDataProcessing()
+                || (demoMode.enabled() && !request.isDemoAcknowledged())
+                || !("rw".equals(request.getLanguage()) || "en".equals(request.getLanguage()))) {
+            throw new BusinessException("Required acknowledgements missing");
+        }
+        String version = "web-v1-" + request.getLanguage() + (demoMode.enabled() ? "-demo" : "");
+        GrantConsentRequest privacy = new GrantConsentRequest();
+        privacy.setConsentType(ConsentType.PRIVACY_POLICY);
+        privacy.setVersion(version);
+        ConsentResponse last = grantConsent(privacy, null);
         if (request.isTermsAccepted()) {
             GrantConsentRequest terms = new GrantConsentRequest();
             terms.setConsentType(ConsentType.TERMS_OF_SERVICE);
-            terms.setVersion("1.0");
+            terms.setVersion(version);
             last = grantConsent(terms, ipAddress);
         }
         if (request.isDataProcessing()) {
             GrantConsentRequest data = new GrantConsentRequest();
             data.setConsentType(ConsentType.DATA_PROCESSING);
-            data.setVersion("1.0");
+            data.setVersion(version);
             last = grantConsent(data, ipAddress);
         }
         if (request.isMarketing()) {
             GrantConsentRequest marketing = new GrantConsentRequest();
             marketing.setConsentType(ConsentType.MARKETING);
-            marketing.setVersion("1.0");
+            marketing.setVersion(version);
             last = grantConsent(marketing, ipAddress);
         }
         if (last == null) {

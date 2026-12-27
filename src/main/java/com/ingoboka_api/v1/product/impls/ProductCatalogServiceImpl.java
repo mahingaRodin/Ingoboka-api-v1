@@ -520,7 +520,11 @@ public class ProductCatalogServiceImpl implements ProductCatalogService {
     }
 
     private ProductResponse toProductResponse(InsuranceProduct product) {
+        var first = planRepository.findByProductIdAndStatus(product.getId(), ProductStatus.PUBLISHED)
+                .stream().min(java.util.Comparator.comparing(ProductPlan::getPremiumAmount)).orElse(null);
         return ProductResponse.builder()
+                .startingPremium(first == null ? null : first.getPremiumAmount())
+                .startingFrequency(first == null ? null : first.getPremiumFrequency().name())
                 .id(product.getId())
                 .organizationId(product.getOrganizationId())
                 .code(product.getCode())

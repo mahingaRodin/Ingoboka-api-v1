@@ -15,6 +15,8 @@ public class ProductResponse {
     String name;
     String description;
     String category;
+    java.math.BigDecimal startingPremium;
+    String startingFrequency;
     ProductStatus status;
     Instant publishedAt;
     String heroImageUrl;

@@ -8,6 +8,8 @@ import lombok.Data;
 @Data
 public class QuickApplicationRequest {
 
+    private ApplicationConsent acceptance;
+
     @NotNull(message = "Product plan ID is required")
     private UUID productPlanId;
 
