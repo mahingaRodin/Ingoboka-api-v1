@@ -4,7 +4,6 @@
 # BUILDPLATFORM = the machine running the build (your laptop / CI runner)
 # TARGETPLATFORM = the machine that will run the image (EC2 amd64 or arm64)
 ARG BUILDPLATFORM=linux/amd64
-ARG TARGETPLATFORM=linux/amd64
 
 FROM --platform=${BUILDPLATFORM} eclipse-temurin:21-jdk-alpine AS build
 WORKDIR /app
@@ -21,7 +20,7 @@ COPY src src
 RUN ./mvnw clean package -DskipTests -B
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
-FROM --platform=${TARGETPLATFORM} eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
 # Install wget for the health check, then create a non-root user.
