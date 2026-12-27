@@ -15,6 +15,7 @@ import org.springframework.data.repository.query.Param;
 
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     Optional<Payment> findByProviderReference(String providerReference);
 
     Optional<Payment> findByIdempotencyKey(String idempotencyKey);

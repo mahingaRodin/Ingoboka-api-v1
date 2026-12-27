@@ -7,6 +7,7 @@ import lombok.Data;
 @Data
 public class UssdSession {
 
+    private long started = System.currentTimeMillis();
     private String sessionId;
     private String phoneNumber;
     private String serviceCode;

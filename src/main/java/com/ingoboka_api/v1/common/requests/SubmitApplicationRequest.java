@@ -7,6 +7,8 @@ import lombok.Data;
 @Data
 public class SubmitApplicationRequest {
 
+    private ApplicationConsent acceptance;
+
     @NotNull(message = "Quote ID is required")
     private UUID quoteId;
 

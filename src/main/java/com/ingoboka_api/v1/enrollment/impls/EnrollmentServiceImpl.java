@@ -7,7 +7,7 @@ import com.ingoboka_api.v1.common.enums.QuoteStatus;
 import com.ingoboka_api.v1.common.exception.BusinessException;
 import com.ingoboka_api.v1.common.enums.ConsentType;
 import com.ingoboka_api.v1.common.requests.GenerateQuoteRequest;
-import com.ingoboka_api.v1.common.requests.GrantConsentRequest;
+import com.ingoboka_api.v1.common.requests.ApplicationConsent;
 import com.ingoboka_api.v1.common.requests.NeedsAssessmentRequest;
 import com.ingoboka_api.v1.common.requests.QuickApplicationRequest;
 import com.ingoboka_api.v1.common.requests.ReviewApplicationRequest;
@@ -64,6 +64,8 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class EnrollmentServiceImpl implements EnrollmentService {
 
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+
     private static final int QUOTE_VALIDITY_DAYS = 7;
 
     private final QuoteRepository quoteRepository;
@@ -81,7 +83,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
     private final AuditComplianceService auditComplianceService;
     private final ConsentRepository consentRepository;
 
-    @Value("${ingoboka.enrollment.sandbox-auto-approve:true}")
+    @Value("${ingoboka.enrollment.sandbox-auto-approve:false}")
     private boolean sandboxAutoApprove;
 
     @Override
@@ -123,13 +125,10 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         quoteRequest.setAnswers(Map.of());
         QuoteResponse quote = generateQuote(quoteRequest);
 
-        GrantConsentRequest consentRequest = new GrantConsentRequest();
-        consentRequest.setConsentType(ConsentType.DATA_PROCESSING);
-        consentRequest.setVersion("1.0");
-        var consent = grantConsentForUser(
-                SecurityUtils.currentUser().getUserId(), consentRequest);
+        Consent consent = activeDataConsent(SecurityUtils.currentUser().getUserId());
 
         SubmitApplicationRequest submitRequest = new SubmitApplicationRequest();
+        submitRequest.setAcceptance(request.getAcceptance());
         submitRequest.setQuoteId(quote.getId());
         submitRequest.setConsentId(consent.getId());
         ApplicationResponse application = submitApplication(submitRequest);
@@ -165,28 +164,31 @@ public class EnrollmentServiceImpl implements EnrollmentService {
 
     @Override
     @Transactional
-    public ApplicationResponse createAgentAssistedApplication(String citizenPhone, UUID productPlanId) {
+    public ApplicationResponse createAgentAssistedApplication(String citizenPhone, UUID productPlanId,
+            com.ingoboka_api.v1.common.requests.ApplicationConsent acceptance) {
         var citizen = userRepository
                 .findByPhoneNumber(citizenPhone)
-                .orElseThrow(() -> new BusinessException("Citizen not found for phone " + citizenPhone));
+                .orElseThrow(() -> new BusinessException("Citizen unavailable"));
         auditComplianceService.log(
                 "AGENT_ASSISTED_ENROLLMENT",
                 "USER",
                 citizen.getId(),
-                "Agent assisted enrollment for " + citizenPhone);
+                "Agent assisted enrollment");
         CitizenProfile profile = customerProfileService.requireProfileForUser(citizen.getId());
         QuoteResponse quote = generateQuoteForProfile(profile, productPlanId);
-        GrantConsentRequest consentRequest = new GrantConsentRequest();
-        consentRequest.setConsentType(ConsentType.DATA_PROCESSING);
-        consentRequest.setVersion("1.0");
-        Consent consent = grantConsentForUser(citizen.getId(), consentRequest);
+        if (!requireAgentOrganizationId().equals(quote.getOrganizationId())) {
+            throw new AccessDeniedException("Plan outside agent organization");
+        }
+        Consent consent = activeDataConsent(citizen.getId());
         PolicyApplication application = buildApplication(profile, quote, consent.getId());
+        recordAcceptance(application, acceptance, "AGENT");
         autoApproveIfSandbox(application);
         return toApplicationResponse(application, loadAnswers(application.getId()));
     }
 
     private void autoApproveIfSandbox(PolicyApplication application) {
-        if (!sandboxAutoApprove || application.getStatus() == ApplicationStatus.APPROVED) {
+        if (!sandboxAutoApprove || !demoMode.enabled() || application.getStatus() != ApplicationStatus.SUBMITTED
+                || application.getAcknowledgedVersion() == null) {
             return;
         }
         application.setStatus(ApplicationStatus.APPROVED);
@@ -194,6 +196,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         application.setReviewedAt(Instant.now());
         application.setUpdatedAt(Instant.now());
         applicationRepository.save(application);
+        auditComplianceService.log("DEMO_AUTO_APPROVAL", "APPLICATION", application.getId(), "Simulation only");
         policyIssuanceService.issueFromApprovedApplication(application);
     }
 
@@ -245,23 +248,26 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         return application;
     }
 
-    private Consent grantConsentForUser(UUID userId, GrantConsentRequest request) {
-        // Reuse an already-active consent (unique index idx_consents_active_user_type).
-        return consentRepository
-                .findByUserIdAndConsentTypeAndGrantedTrueAndRevokedAtIsNull(
-                        userId, request.getConsentType())
-                .orElseGet(() -> {
-                    Instant now = Instant.now();
-                    Consent consent = new Consent();
-                    consent.setId(UUID.randomUUID());
-                    consent.setUserId(userId);
-                    consent.setConsentType(request.getConsentType());
-                    consent.setVersion(request.getVersion());
-                    consent.setGranted(true);
-                    consent.setGrantedAt(now);
-                    consent.setCreatedAt(now);
-                    return consentRepository.save(consent);
-                });
+    private Consent activeDataConsent(UUID userId) {
+        for (var type : java.util.List.of(ConsentType.TERMS_OF_SERVICE, ConsentType.PRIVACY_POLICY)) {
+            if (consentRepository.findByUserIdAndConsentTypeAndGrantedTrueAndRevokedAtIsNull(userId, type).isEmpty()) {
+                throw new BusinessException("Citizen must first review terms and privacy");
+            }
+        }
+        return consentRepository.findByUserIdAndConsentTypeAndGrantedTrueAndRevokedAtIsNull(
+                userId, ConsentType.DATA_PROCESSING)
+                .orElseThrow(() -> new BusinessException("Citizen must first authorize data processing"));
+    }
+
+    private void recordAcceptance(PolicyApplication application, ApplicationConsent evidence, String channel) {
+        ApplicationConsent.require(evidence, demoMode.enabled());
+        application.setAcknowledgedVersion(demoMode.enabled() ? "terms-sharing-demo-v1" : "terms-sharing-v1");
+        application.setConsentLanguage(evidence.language());
+        application.setConsentChannel(channel);
+        application.setConsentActor(SecurityUtils.currentUser().getUserId());
+        applicationRepository.save(application);
+        auditComplianceService.log("APPLICATION_CONSENT", "APPLICATION", application.getId(),
+                channel + " " + evidence.language() + " " + application.getAcknowledgedVersion());
     }
 
     @Override
@@ -270,6 +276,10 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         IngobokaUserDetails user = SecurityUtils.currentUser();
         CitizenProfile profile = customerProfileService.requireProfileForUser(user.getUserId());
         Consent consent = customerProfileService.requireActiveConsent(user.getUserId(), request.getConsentId());
+        if (consent.getConsentType() != ConsentType.DATA_PROCESSING
+                || !activeDataConsent(user.getUserId()).getId().equals(consent.getId())) {
+            throw new BusinessException("Data processing consent is required");
+        }
 
         Quote quote = quoteRepository
                 .findById(request.getQuoteId())
@@ -303,6 +313,7 @@ public class EnrollmentServiceImpl implements EnrollmentService {
         application.setUpdatedAt(now);
         applicationRepository.save(application);
 
+        recordAcceptance(application, request.getAcceptance(), "WEB");
         copyQuoteAnswersToApplication(quote.getId(), application.getId(), now);
 
         quote.setStatus(QuoteStatus.CONVERTED);
@@ -341,10 +352,10 @@ public class EnrollmentServiceImpl implements EnrollmentService {
             ApplicationStatus status, int page, int size) {
         UUID orgId = requireAgentOrganizationId();
         Page<PolicyApplication> result = status == null
-                ? applicationRepository.findByOrganizationIdOrderBySubmittedAtDesc(
-                        orgId, PaginationUtils.toPageable(page, size, "submittedAt"))
-                : applicationRepository.findByOrganizationIdAndStatusOrderBySubmittedAtDesc(
-                        orgId, status, PaginationUtils.toPageable(page, size, "submittedAt"));
+                ? applicationRepository.findByOrganizationIdAndConsentActorOrderBySubmittedAtDesc(
+                        orgId, SecurityUtils.currentUser().getUserId(), PaginationUtils.toPageable(page, size, "submittedAt"))
+                : applicationRepository.findByOrganizationIdAndConsentActorAndStatusOrderBySubmittedAtDesc(
+                        orgId, SecurityUtils.currentUser().getUserId(), status, PaginationUtils.toPageable(page, size, "submittedAt"));
         return PageResponse.from(result.map(
                 app -> toApplicationResponse(app, loadAnswers(app.getId()))));
     }
@@ -372,6 +383,9 @@ public class EnrollmentServiceImpl implements EnrollmentService {
                 .orElseThrow(() -> new BusinessException("Application not found"));
         if (!application.getOrganizationId().equals(orgId)) {
             throw new BusinessException("Application is outside your tenant");
+        }
+        if (application.getStatus() != ApplicationStatus.SUBMITTED && application.getStatus() != ApplicationStatus.UNDER_REVIEW) {
+            throw new BusinessException("Application already decided");
         }
         if (request.getStatus() != ApplicationStatus.APPROVED
                 && request.getStatus() != ApplicationStatus.REJECTED

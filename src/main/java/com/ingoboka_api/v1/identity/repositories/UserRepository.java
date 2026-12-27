@@ -12,6 +12,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface UserRepository extends JpaRepository<User, UUID> {
 
+    long countByStatus(com.ingoboka_api.v1.common.enums.UserStatus status);
+
     @EntityGraph(attributePaths = {"roles", "roles.permissions", "organization"})
     Optional<User> findByEmailIgnoreCase(String email);
 

@@ -18,6 +18,6 @@ public class LogSmsDeliveryServiceImpl implements SmsDeliveryService {
 
     @Override
     public void send(String phoneNumber, String message) {
-        log.info("SMS [{}]: {}", phoneNumber, message);
+        log.info("External SMS disabled. Message suppressed.");
     }
 }

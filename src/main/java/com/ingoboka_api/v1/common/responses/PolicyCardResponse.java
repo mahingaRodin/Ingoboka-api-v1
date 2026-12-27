@@ -12,6 +12,7 @@ import lombok.Value;
 public class PolicyCardResponse {
 
     UUID policyId;
+    boolean demo;
     String policyNumber;
     String holderName;
     String productName;

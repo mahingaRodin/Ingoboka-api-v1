@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class NotificationServiceImpl implements NotificationService {
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
 
     private final JavaMailSender mailSender;
     private final EmailTemplateService emailTemplateService;
@@ -111,6 +112,7 @@ public class NotificationServiceImpl implements NotificationService {
 
     private void sendMultipartEmail(
             String email, String subject, String htmlBody, String textBody, String context, String devToken) {
+        if (demoMode.enabled()) return;
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
@@ -122,16 +124,12 @@ public class NotificationServiceImpl implements NotificationService {
             helper.setText(textBody, htmlBody);
             mailSender.send(message);
         } catch (Exception ex) {
-            log.warn("Failed to send {} email to {}: {}", context, email, ex.getMessage());
-            if (devToken != null) {
-                log.info("DEV TOKEN [{}] for {}: {}", context, email, devToken);
-            } else {
-                log.info("DEV EMAIL [{}] to {}: {}", context, email, textBody);
-            }
+            log.warn("Email delivery failed for {}", context);
         }
     }
 
     private void sendPlainEmail(String email, String subject, String body, String context, String devToken) {
+        if (demoMode.enabled()) return;
         try {
             SimpleMailMessage message = new SimpleMailMessage();
             if (mailFrom != null && !mailFrom.isBlank()) {
@@ -142,12 +140,7 @@ public class NotificationServiceImpl implements NotificationService {
             message.setText(body);
             mailSender.send(message);
         } catch (Exception ex) {
-            log.warn("Failed to send {} email to {}: {}", context, email, ex.getMessage());
-            if (devToken != null) {
-                log.info("DEV TOKEN [{}] for {}: {}", context, email, devToken);
-            } else {
-                log.info("DEV EMAIL [{}] to {}: {}", context, email, body);
-            }
+            log.warn("Email delivery failed for {}", context);
         }
     }
 }

@@ -11,6 +11,8 @@ public class PaymentWebhookRequest {
 
     @NotBlank
     private String status;
+    private java.math.BigDecimal amount;
+    private String currency;
 
     @NotBlank
     private String idempotencyKey;

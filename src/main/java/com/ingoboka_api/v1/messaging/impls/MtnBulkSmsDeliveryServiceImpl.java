@@ -26,8 +26,8 @@ public class MtnBulkSmsDeliveryServiceImpl implements SmsDeliveryService {
     public void send(String phoneNumber, String message) {
         String msisdn = normalizeRwandaMsisdn(phoneNumber);
         if (!StringUtils.hasText(properties.getApiKey())) {
-            log.warn("MTN bulk SMS enabled but api-key missing; logging message to {}", msisdn);
-            log.info("SMS [{}]: {}", msisdn, message);
+            log.warn("SMS delivery not configured");
+
             return;
         }
 
@@ -43,10 +43,10 @@ public class MtnBulkSmsDeliveryServiceImpl implements SmsDeliveryService {
                             "recipients", msisdn))
                     .retrieve()
                     .toBodilessEntity();
-            log.info("MTN bulk SMS queued to {}", msisdn);
+            log.info("SMS queued");
         } catch (Exception ex) {
-            log.error("MTN bulk SMS failed for {}: {}", msisdn, ex.getMessage());
-            log.info("SMS fallback log [{}]: {}", msisdn, message);
+            log.error("SMS provider failed");
+
         }
     }
 

@@ -16,4 +16,6 @@ public class PolicyVerificationResponse {
     LocalDate endDate;
     String insurerCode;
     boolean valid;
+    boolean demo;
+    java.time.Instant verifiedAt;
 }

@@ -8,6 +8,8 @@ import lombok.Data;
 @Data
 public class AgentAssistedApplicationRequest {
 
+    private ApplicationConsent acceptance;
+
     @NotBlank
     private String citizenPhone;
 

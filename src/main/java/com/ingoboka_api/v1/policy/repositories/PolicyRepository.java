@@ -14,6 +14,9 @@ import org.springframework.data.repository.query.Param;
 
 public interface PolicyRepository extends JpaRepository<Policy, UUID> {
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    Optional<Policy> findLockedById(UUID id);
+
     Optional<Policy> findByApplicationId(UUID applicationId);
 
     Optional<Policy> findByQrVerificationToken(String token);
@@ -29,6 +32,9 @@ public interface PolicyRepository extends JpaRepository<Policy, UUID> {
     Page<Policy> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     boolean existsByApplicationId(UUID applicationId);
+
+    long countByStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+            PolicyStatus status, java.time.LocalDate start, java.time.LocalDate end);
 
     long countByOrganizationIdAndStatus(UUID organizationId, PolicyStatus status);
 

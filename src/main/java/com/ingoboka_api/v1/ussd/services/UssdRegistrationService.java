@@ -43,6 +43,18 @@ public class UssdRegistrationService {
     private final CitizenProfileRepository citizenProfileRepository;
     private final ConsentRepository consentRepository;
     private final PasswordEncoder passwordEncoder;
+    private final com.ingoboka_api.v1.identity.services.OtpService otpService;
+
+    public boolean verifyAccess(String phone, String code) {
+        try {
+            return otpService.verify("USSD_ACCESS", phone, code);
+        } catch (BusinessException ex) {
+            return false;
+        } finally {
+            otpService.clear("USSD_ACCESS", phone);
+        }
+    }
+
     private final SmsDeliveryService smsDeliveryService;
 
     @Transactional(readOnly = true)
@@ -74,7 +86,7 @@ public class UssdRegistrationService {
         Instant now = Instant.now();
         User user = createCitizenUser(phone, fullName, now);
         CitizenProfile profile = createProfile(user.getId(), district, language, type, now);
-        grantDataConsent(user.getId(), now);
+        grantDataConsent(user.getId(), now, language);
 
         String reference = generateReference();
         UssdRegistration registration = new UssdRegistration();
@@ -96,15 +108,7 @@ public class UssdRegistrationService {
         String displayName = type == UssdRegistrationType.BUSINESS && businessName != null
                 ? businessName.trim()
                 : fullName.trim();
-        smsDeliveryService.send(
-                phone,
-                UssdMessages.smsRegistrationBody(
-                        language,
-                        displayName,
-                        type.name(),
-                        district != null ? district.trim() : "-",
-                        phone,
-                        reference));
+        smsDeliveryService.send(phone, "Ingoboka DEMO: USSD registration recorded. No insurance issued.");
 
         // Keep profile occupation hint for NFIR informal-worker reporting later
         if (type == UssdRegistrationType.BUSINESS) {
@@ -134,8 +138,8 @@ public class UssdRegistrationService {
         user.setLastName(parts[1]);
         user.setPasswordHash(passwordEncoder.encode(TemporaryPasswordGenerator.generate(12)));
         user.setStatus(UserStatus.ACTIVE);
-        user.setEmailVerified(true);
-        user.setPhoneVerified(true);
+        user.setEmailVerified(false);
+        user.setPhoneVerified(false);
         user.setMustChangePassword(false);
         user.setCreatedAt(now);
         user.setUpdatedAt(now);
@@ -159,12 +163,12 @@ public class UssdRegistrationService {
         return citizenProfileRepository.save(profile);
     }
 
-    private void grantDataConsent(UUID userId, Instant now) {
+    private void grantDataConsent(UUID userId, Instant now, String language) {
         Consent consent = new Consent();
         consent.setId(UUID.randomUUID());
         consent.setUserId(userId);
         consent.setConsentType(ConsentType.DATA_PROCESSING);
-        consent.setVersion("ussd-1.0");
+        consent.setVersion("ussd-v2-" + language);
         consent.setGranted(true);
         consent.setGrantedAt(now);
         consent.setCreatedAt(now);

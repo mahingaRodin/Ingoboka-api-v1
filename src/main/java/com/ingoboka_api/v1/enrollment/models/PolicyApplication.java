@@ -21,6 +21,11 @@ import lombok.Setter;
 @Table(name = "policy_applications")
 public class PolicyApplication {
 
+    private String consentLanguage;
+    private String consentChannel;
+    private String acknowledgedVersion;
+    private UUID consentActor;
+
     @Id
     private UUID id;
 

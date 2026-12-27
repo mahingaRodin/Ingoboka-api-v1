@@ -59,16 +59,19 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Slf4j
 @Component
-@Profile("docker")
+@Profile({"docker", "test"})
 @RequiredArgsConstructor
 public class DemoDataSeeder implements ApplicationRunner {
 
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
+
     private static final String DEMO_ORG_CODE = "DEMO_INSURER";
-    private static final String DEMO_PASSWORD = "Ingoboka@2026";
+    @Value("${DEMO_PASSWORD:}")
+    private String demoPassword;
     private static final String DEMO_HERO_IMAGE_URL =
             "https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=800&q=80";
-    private static final String DEMO_POLICY_PDF_URL =
-            "https://www.w3.org/WAI/WCAG21/Techniques/pdf/img/table-example.pdf";
+    @Value("${ingoboka.platform.frontend-base-url:http://localhost:3301}")
+    private String frontendBaseUrl;
 
     private final OrganizationRepository organizationRepository;
     private final OrganizationManagementService organizationManagementService;
@@ -86,10 +89,11 @@ public class DemoDataSeeder implements ApplicationRunner {
     private final ProductDocumentRepository productDocumentRepository;
     private final PolicyApplicationRepository applicationRepository;
     private final PolicyRepository policyRepository;
+    private final com.ingoboka_api.v1.billing.repositories.PaymentRepository payments;
     private final ClaimRepository claimRepository;
     private final ClaimStatusHistoryRepository claimStatusHistoryRepository;
 
-    @Value("${ingoboka.seed.demo.enabled:true}")
+    @Value("${ingoboka.seed.demo.enabled:false}")
     private boolean seedEnabled;
 
     @Override
@@ -98,18 +102,20 @@ public class DemoDataSeeder implements ApplicationRunner {
         if (!seedEnabled) {
             return;
         }
+        demoMode.requireDemo();
+        if (demoPassword.length() < 12) throw new IllegalStateException("Set DEMO_PASSWORD (12+ characters)");
         if (organizationRepository.findByCode(DEMO_ORG_CODE).isPresent()) {
             return;
         }
 
         Instant now = Instant.now();
         Organization org = organizationManagementService.createOrganization(
-                "Demo Insurer Ltd", DEMO_ORG_CODE, OrganizationType.INSURER);
+                "Ingoboka Demo Insurance Provider (fictional)", DEMO_ORG_CODE, OrganizationType.INSURER);
         savePartnerProfile(org.getId(), now);
 
-        User partnerAdmin = saveStaff(
+        saveStaff(
                 org,
-                "eric@demo-insurer.rw",
+                "eric@demo.invalid",
                 "+250788000001",
                 "Eric",
                 "Mukamana",
@@ -117,7 +123,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                 now);
         saveStaff(
                 org,
-                "claims@demo-insurer.rw",
+                "claims@demo.invalid",
                 "+250788000002",
                 "Claire",
                 "Uwase",
@@ -125,7 +131,7 @@ public class DemoDataSeeder implements ApplicationRunner {
                 now);
         saveStaff(
                 org,
-                "agent@demo-insurer.rw",
+                "agent@demo.invalid",
                 "+250788000099",
                 "Alex",
                 "Agent",
@@ -137,7 +143,9 @@ public class DemoDataSeeder implements ApplicationRunner {
                 .findByUserId(citizen.getId())
                 .orElseThrow();
 
-        Consent consent = saveConsent(citizen.getId(), now);
+        saveConsent(citizen.getId(), now, ConsentType.TERMS_OF_SERVICE);
+        saveConsent(citizen.getId(), now, ConsentType.PRIVACY_POLICY);
+        Consent consent = saveConsent(citizen.getId(), now, ConsentType.DATA_PROCESSING);
         InsuranceProduct product = saveProduct(org.getId(), now);
         ProductPlan monthlyPlan = savePlan(product.getId(), "PA-MONTHLY", "Monthly Plan", PremiumFrequency.MONTHLY, 500, now);
         savePlan(product.getId(), "PA-DAILY", "Daily Plan", PremiumFrequency.DAILY, 150, now);
@@ -150,12 +158,33 @@ public class DemoDataSeeder implements ApplicationRunner {
 
         PolicyApplication application = saveApplication(profile, org.getId(), monthlyPlan, consent.getId(), now);
         Policy policy = savePolicy(application, profile, monthlyPlan, now);
-        saveClaim(policy, profile, org.getId(), now);
-
-        log.info(
-                "Seeded demo data: insurer={}, citizen=+250780000001, partnerAdmin={}",
-                DEMO_ORG_CODE,
-                partnerAdmin.getEmail());
+        var payment = new com.ingoboka_api.v1.billing.models.Payment();
+        payment.setId(UUID.randomUUID());
+        payment.setOrganizationId(org.getId());
+        payment.setPolicyId(policy.getId());
+        payment.setCitizenProfileId(profile.getId());
+        payment.setAmount(policy.getPremiumAmount());
+        payment.setStatus(com.ingoboka_api.v1.common.enums.PaymentStatus.SUCCESS);
+        payment.setProviderReference("DEMO-" + UUID.randomUUID());
+        payment.setIdempotencyKey(UUID.randomUUID().toString());
+        payment.setInitiatedAt(now.minusSeconds(86401));
+        payment.setCompletedAt(now.minusSeconds(86400));
+        payments.save(payment);
+        var unpaid = saveApplication(profile, org.getId(), monthlyPlan, consent.getId(), now);
+        var pendingPolicy = savePolicy(unpaid, profile, monthlyPlan, now);
+        pendingPolicy.setStatus(PolicyStatus.PENDING_PAYMENT);
+        pendingPolicy.setStartDate(null);
+        pendingPolicy.setEndDate(null);
+        policyRepository.save(pendingPolicy);
+        for (ClaimStatus status : java.util.List.of(ClaimStatus.SUBMITTED, ClaimStatus.UNDER_REVIEW,
+                ClaimStatus.INFORMATION_REQUIRED, ClaimStatus.APPROVED, ClaimStatus.REJECTED)) {
+            saveClaim(policy, profile, org.getId(), now, status);
+        }
+        var pending = saveApplication(profile, org.getId(), monthlyPlan, consent.getId(), now);
+        pending.setStatus(ApplicationStatus.SUBMITTED);
+        pending.setReviewedAt(null);
+        applicationRepository.save(pending);
+        log.info("Synthetic demonstration records created");
     }
 
     private void savePartnerProfile(UUID orgId, Instant now) {
@@ -163,7 +192,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         profile.setId(UUID.randomUUID());
         profile.setOrganizationId(orgId);
         profile.setRegistrationNumber("DEMO-REG-001");
-        profile.setContactEmail("contact@demo-insurer.rw");
+        profile.setContactEmail("contact@demo.invalid");
         profile.setContactPhone("+250788000000");
         profile.setCountry("RW");
         profile.setCreatedAt(now);
@@ -180,7 +209,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             String roleCode,
             Instant now) {
         if (userRepository.existsByEmailIgnoreCase(email)) {
-            return userRepository.findByEmailIgnoreCase(email).orElseThrow();
+            throw new IllegalStateException("Demo staff account already exists outside the fixture");
         }
 
         Role role = roleRepository
@@ -194,7 +223,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         user.setPhoneNumber(phone);
         user.setFirstName(firstName);
         user.setLastName(lastName);
-        user.setPasswordHash(passwordEncoder.encode(DEMO_PASSWORD));
+        user.setPasswordHash(passwordEncoder.encode(demoPassword));
         user.setStatus(UserStatus.ACTIVE);
         user.setEmailVerified(true);
         user.setPhoneVerified(true);
@@ -208,7 +237,7 @@ public class DemoDataSeeder implements ApplicationRunner {
     private User saveCitizen(Instant now) {
         String phone = "+250780000001";
         if (userRepository.existsByPhoneNumber(phone)) {
-            return userRepository.findByPhoneNumber(phone).orElseThrow();
+            throw new IllegalStateException("Demo citizen already exists outside the fixture");
         }
 
         Role citizenRole = roleRepository
@@ -217,11 +246,11 @@ public class DemoDataSeeder implements ApplicationRunner {
 
         User user = new User();
         user.setId(UUID.randomUUID());
-        user.setEmail("citizen.demo@ingoboka.rw");
+        user.setEmail("citizen@demo.invalid");
         user.setPhoneNumber(phone);
-        user.setFirstName("Jean");
-        user.setLastName("Uwimana");
-        user.setPasswordHash(passwordEncoder.encode(DEMO_PASSWORD));
+        user.setFirstName("Demo");
+        user.setLastName("Citizen A");
+        user.setPasswordHash(passwordEncoder.encode(demoPassword));
         user.setStatus(UserStatus.ACTIVE);
         user.setEmailVerified(true);
         user.setPhoneVerified(true);
@@ -236,8 +265,8 @@ public class DemoDataSeeder implements ApplicationRunner {
         profile.setUserId(user.getId());
         profile.setDateOfBirth(LocalDate.of(1995, 3, 15));
         profile.setCountry("RW");
-        profile.setOccupation("Moto taxi rider");
-        profile.setPreferredLanguage("en");
+        profile.setOccupation("Market vendor");
+        profile.setPreferredLanguage("rw");
         profile.setKycStatus(KycStatus.VERIFIED);
         profile.setCreatedAt(now);
         profile.setUpdatedAt(now);
@@ -245,12 +274,12 @@ public class DemoDataSeeder implements ApplicationRunner {
         return user;
     }
 
-    private Consent saveConsent(UUID userId, Instant now) {
+    private Consent saveConsent(UUID userId, Instant now, ConsentType type) {
         Consent consent = new Consent();
         consent.setId(UUID.randomUUID());
         consent.setUserId(userId);
-        consent.setConsentType(ConsentType.TERMS_OF_SERVICE);
-        consent.setVersion("1.0");
+        consent.setConsentType(type);
+        consent.setVersion("fixture-demo-rw-v1");
         consent.setGranted(true);
         consent.setGrantedAt(now);
         consent.setCreatedAt(now);
@@ -374,7 +403,7 @@ public class DemoDataSeeder implements ApplicationRunner {
         faq.setId(UUID.randomUUID());
         faq.setProductId(productId);
         faq.setQuestion("When does my cover start?");
-        faq.setAnswer("Full cover begins after a 30-day waiting period from your first successful payment.");
+        faq.setAnswer("Illustration only. Confirm activation and the 30-day waiting period with the insurer.");
         faq.setSortOrder(0);
         faq.setCreatedAt(now);
         productFaqRepository.save(faq);
@@ -384,9 +413,9 @@ public class DemoDataSeeder implements ApplicationRunner {
         ProductDocument document = new ProductDocument();
         document.setId(UUID.randomUUID());
         document.setProductId(productId);
-        document.setTitle("Policy Summary");
-        document.setFileName("policy-summary.pdf");
-        document.setObjectKey(DEMO_POLICY_PDF_URL);
+        document.setTitle("Demo summary / Incamake y’igerageza");
+        document.setFileName("demo-accident.txt");
+        document.setObjectKey(frontendBaseUrl + "/demo-accident.txt");
         document.setSortOrder(0);
         document.setCreatedAt(now);
         productDocumentRepository.save(document);
@@ -400,7 +429,7 @@ public class DemoDataSeeder implements ApplicationRunner {
             Instant now) {
         PolicyApplication application = new PolicyApplication();
         application.setId(UUID.randomUUID());
-        application.setApplicationReference("APP-DEMO-0001");
+        application.setApplicationReference("APP-DEMO-" + UUID.randomUUID());
         application.setCitizenProfileId(profile.getId());
         application.setOrganizationId(orgId);
         application.setProductPlanId(plan.getId());
@@ -419,33 +448,34 @@ public class DemoDataSeeder implements ApplicationRunner {
             PolicyApplication application, CitizenProfile profile, ProductPlan plan, Instant now) {
         Policy policy = new Policy();
         policy.setId(UUID.randomUUID());
-        policy.setPolicyNumber("ING-DEMO-0001");
+        policy.setPolicyNumber("ING-DEMO-" + UUID.randomUUID());
         policy.setOrganizationId(application.getOrganizationId());
         policy.setApplicationId(application.getId());
         policy.setCitizenProfileId(profile.getId());
         policy.setProductPlanId(plan.getId());
+        policy.setDemo(true);
         policy.setStatus(PolicyStatus.ACTIVE);
         policy.setPremiumAmount(plan.getPremiumAmount());
         policy.setPremiumFrequency(plan.getPremiumFrequency());
         policy.setStartDate(LocalDate.now().minusMonths(1));
         policy.setEndDate(LocalDate.now().plusMonths(11));
-        policy.setQrVerificationToken("demo-verify-token-0001");
+        policy.setQrVerificationToken(UUID.randomUUID().toString().replace("-", ""));
         policy.setCreatedAt(now);
         policy.setUpdatedAt(now);
         return policyRepository.save(policy);
     }
 
-    private void saveClaim(Policy policy, CitizenProfile profile, UUID orgId, Instant now) {
+    private void saveClaim(Policy policy, CitizenProfile profile, UUID orgId, Instant now, ClaimStatus status) {
         Claim claim = new Claim();
         claim.setId(UUID.randomUUID());
-        claim.setClaimNumber("CLM-DEMO-0001");
+        claim.setClaimNumber("CLM-DEMO-" + status.name());
         claim.setPolicyId(policy.getId());
         claim.setOrganizationId(orgId);
         claim.setCitizenProfileId(profile.getId());
         claim.setClaimType("MEDICAL");
         claim.setDescription("Outpatient medical visit after minor accident.");
         claim.setClaimedAmount(BigDecimal.valueOf(75_000));
-        claim.setStatus(ClaimStatus.UNDER_REVIEW);
+        claim.setStatus(status);
         claim.setCreatedAt(now.minusSeconds(86_400));
         claim.setUpdatedAt(now);
         claimRepository.save(claim);
@@ -459,12 +489,18 @@ public class DemoDataSeeder implements ApplicationRunner {
         submitted.setCreatedAt(now.minusSeconds(86_400));
         claimStatusHistoryRepository.save(submitted);
 
+        if (status == ClaimStatus.SUBMITTED) return;
         ClaimStatusHistory review = new ClaimStatusHistory();
         review.setId(UUID.randomUUID());
         review.setClaimId(claim.getId());
         review.setFromStatus(ClaimStatus.SUBMITTED);
-        review.setToStatus(ClaimStatus.UNDER_REVIEW);
-        review.setReason("Assigned to officer");
+        review.setToStatus(status);
+        review.setReason(switch (status) {
+            case INFORMATION_REQUIRED -> "Please attach a sample accident report";
+            case REJECTED -> "Sample incident predates policy start. You can appeal with corrected dates.";
+            case APPROVED -> "Demo approval only. Settlement pending.";
+            default -> "Assigned to officer";
+        });
         review.setCreatedAt(now.minusSeconds(43_200));
         claimStatusHistoryRepository.save(review);
     }

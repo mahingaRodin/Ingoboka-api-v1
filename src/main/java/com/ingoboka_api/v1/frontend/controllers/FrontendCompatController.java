@@ -36,6 +36,17 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "Frontend compatibility", description = "Aliases expected by Next.js MVP clients")
 public class FrontendCompatController {
 
+    private final com.ingoboka_api.v1.identity.services.OtpService otpService;
+
+    @PostMapping("/api/v1/customers/ussd-code")
+    @PreAuthorize("hasRole('CITIZEN')")
+    public ApiResponse<java.util.Map<String, String>> issueUssdCode() {
+        String phone = userRepository.findById(SecurityUtils.currentUser().getUserId())
+                .map(com.ingoboka_api.v1.identity.models.User::getPhoneNumber).orElseThrow();
+        return ApiResponse.ok("Single use", java.util.Map.of("code", otpService.generateAndStore(
+                "USSD_ACCESS", com.ingoboka_api.v1.common.util.PhoneNumberUtils.normalizeRwanda(phone))));
+    }
+
     private final BillingService billingService;
     private final PolicyService policyService;
     private final ClaimService claimService;
@@ -129,12 +140,15 @@ public class FrontendCompatController {
         return ApiResponse.ok("Payment initiated", billingService.initiatePayment(request));
     }
 
+    @PreAuthorize("hasRole('CITIZEN')")
     @PostMapping("/api/v1/payments/sandbox/callback")
     @Operation(summary = "Sandbox payment callback for frontend demo")
     public ApiResponse<PaymentResponse> sandboxCallback(@Valid @RequestBody SandboxPaymentCallbackRequest request) {
         PaymentWebhookRequest mapped = new PaymentWebhookRequest();
         mapped.setProviderReference(request.getProviderReference());
         mapped.setStatus(request.getStatus());
+        mapped.setAmount(request.getAmount());
+        mapped.setCurrency(request.getCurrency());
         mapped.setIdempotencyKey(
                 request.getIdempotencyKey() != null ? request.getIdempotencyKey() : UUID.randomUUID().toString());
         return ApiResponse.ok("Webhook processed", billingService.processWebhook("SANDBOX", mapped));
@@ -236,6 +250,7 @@ public class FrontendCompatController {
              if ("APPROVED".equalsIgnoreCase(decisionStr)) req.setDecision(com.ingoboka_api.v1.common.enums.ClaimDecisionType.APPROVED);
              else if ("REJECTED".equalsIgnoreCase(decisionStr)) req.setDecision(com.ingoboka_api.v1.common.enums.ClaimDecisionType.REJECTED);
              else if ("PARTIAL".equalsIgnoreCase(decisionStr)) req.setDecision(com.ingoboka_api.v1.common.enums.ClaimDecisionType.PARTIAL);
+             if (req.getDecision() == null) throw new BusinessException("Unsupported decision");
              req.setReason(reason);
              if (payload.containsKey("approvedAmount") && payload.get("approvedAmount") != null) {
                  req.setApprovedAmount(new java.math.BigDecimal(payload.get("approvedAmount").toString()));
@@ -271,16 +286,19 @@ public class FrontendCompatController {
     @PreAuthorize("hasRole('PLATFORM_ADMIN')")
     @SecurityRequirement(name = "bearerAuth")
     public ApiResponse<Map<String, Object>> platformOverview() {
+        var today = java.time.LocalDate.now(java.time.ZoneId.of("Africa/Kigali"));
         long openClaims = claimRepository.findAll().stream()
                 .filter(claim -> claim.getStatus() == ClaimStatus.SUBMITTED
-                        || claim.getStatus() == ClaimStatus.UNDER_REVIEW)
+                        || claim.getStatus() == ClaimStatus.UNDER_REVIEW
+                        || claim.getStatus() == ClaimStatus.INFORMATION_REQUIRED)
                 .count();
         return ApiResponse.ok(
                 "Platform overview",
                 Map.of(
                         "organizations", organizationRepository.count(),
-                        "activeUsers", userRepository.count(),
-                        "activePolicies", policyRepository.count(),
+                        "activeUsers", userRepository.countByStatus(com.ingoboka_api.v1.common.enums.UserStatus.ACTIVE),
+                        "activePolicies", policyRepository.countByStatusAndStartDateLessThanEqualAndEndDateGreaterThanEqual(
+                                com.ingoboka_api.v1.common.enums.PolicyStatus.ACTIVE, today, today),
                         "openClaims", openClaims,
                         "totalApplications", policyApplicationRepository.count()));
     }
@@ -313,7 +331,7 @@ public class FrontendCompatController {
             @Valid @RequestBody AgentAssistedApplicationRequest request) {
         return ApiResponse.ok(
                 "Assisted application created",
-                enrollmentService.createAgentAssistedApplication(request.getCitizenPhone(), request.getProductPlanId()));
+                enrollmentService.createAgentAssistedApplication(request.getCitizenPhone(), request.getProductPlanId(), request.getAcceptance()));
     }
 
     @GetMapping("/api/v1/admin/audit-logs")

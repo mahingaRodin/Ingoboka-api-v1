@@ -76,7 +76,7 @@ public class UserNotificationServiceImpl implements UserNotificationService {
         } else {
             notification.setStatus(NotificationDeliveryStatus.SENT);
             notification.setSentAt(now);
-            log.info("Simulated {} notification [{}] to user {}", channel, templateCode, userId);
+            log.info("Simulated {} notification [{}]", channel, templateCode);
         }
 
         userNotificationRepository.save(notification);
@@ -142,7 +142,7 @@ public class UserNotificationServiceImpl implements UserNotificationService {
     }
 
     private void tryDeliverEmail(UUID userId, String subject, String body, UserNotification notification, Instant now) {
-        log.info("Email notification queued for user {} — subject: {}", userId, subject);
+        log.info("Email notification queued");
         notification.setStatus(NotificationDeliveryStatus.SENT);
         notification.setSentAt(now);
     }

@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class NotificationTemplateServiceImpl implements NotificationTemplateService {
+    private final com.ingoboka_api.v1.common.config.DemoMode demoMode;
 
     private final NotificationTemplateRepository notificationTemplateRepository;
     private final UserNotificationService userNotificationService;
@@ -38,7 +39,7 @@ public class NotificationTemplateServiceImpl implements NotificationTemplateServ
                 .orElseThrow(() -> new BusinessException("Notification template not found: " + templateCode));
 
         String subject = render(template.getSubjectTemplate(), variables);
-        String body = render(template.getBodyTemplate(), variables);
+        String body = (demoMode.enabled() ? "[DEMO] " : "") + render(template.getBodyTemplate(), variables);
 
         userNotificationService.dispatch(userId, organizationId, channel, templateCode, subject, body);
 
@@ -48,14 +49,14 @@ public class NotificationTemplateServiceImpl implements NotificationTemplateServ
                 message.setTo(recipientEmail);
                 message.setSubject(subject);
                 message.setText(body);
-                mailSender.send(message);
+                if (!demoMode.enabled()) mailSender.send(message);
             } catch (Exception ex) {
-                log.warn("Email delivery failed for {}: {}", templateCode, ex.getMessage());
+                log.warn("Email delivery failed for {}", templateCode);
             }
         } else if (channel == NotificationChannel.SMS) {
             String phone = recipientEmail;
             if (phone != null && !phone.isBlank()) {
-                smsDeliveryService.send(phone, body);
+                if (!demoMode.enabled()) smsDeliveryService.send(phone, "Ingoboka: Please sign in to review an update.");
             } else {
                 log.warn("SMS skipped for {} — no phone recipient", templateCode);
             }
@@ -93,7 +94,7 @@ public class NotificationTemplateServiceImpl implements NotificationTemplateServ
         }
 
         String subject = render(template.getSubjectTemplate(), variables);
-        String body = render(template.getBodyTemplate(), variables);
+        String body = (demoMode.enabled() ? "[DEMO] " : "") + render(template.getBodyTemplate(), variables);
 
         userNotificationService.dispatch(
                 userId,
@@ -114,9 +115,9 @@ public class NotificationTemplateServiceImpl implements NotificationTemplateServ
                 message.setTo(email);
                 message.setSubject(subject);
                 message.setText(body);
-                mailSender.send(message);
+                if (!demoMode.enabled()) mailSender.send(message);
             } catch (Exception ex) {
-                log.warn("Email delivery failed for {}: {}", templateCode, ex.getMessage());
+                log.warn("Email delivery failed for {}", templateCode);
             }
         }
 
@@ -124,9 +125,9 @@ public class NotificationTemplateServiceImpl implements NotificationTemplateServ
             userNotificationService.dispatch(
                     userId, organizationId, NotificationChannel.SMS, templateCode, subject, body);
             try {
-                smsDeliveryService.send(phone, body);
+                if (!demoMode.enabled()) smsDeliveryService.send(phone, "Ingoboka: Please sign in to review an update.");
             } catch (Exception ex) {
-                log.warn("SMS delivery failed for {}: {}", templateCode, ex.getMessage());
+                log.warn("SMS delivery failed for {}", templateCode);
             }
         }
     }

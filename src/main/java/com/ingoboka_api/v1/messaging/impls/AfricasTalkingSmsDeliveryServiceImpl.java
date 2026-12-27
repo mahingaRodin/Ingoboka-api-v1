@@ -25,8 +25,8 @@ public class AfricasTalkingSmsDeliveryServiceImpl implements SmsDeliveryService 
     public void send(String phoneNumber, String message) {
         String to = normalizeE164(phoneNumber);
         if (!StringUtils.hasText(properties.getApiKey())) {
-            log.warn("Africa's Talking SMS enabled but api-key missing; logging message to {}", to);
-            log.info("SMS [{}]: {}", to, message);
+            log.warn("SMS delivery not configured");
+
             return;
         }
 
@@ -49,10 +49,10 @@ public class AfricasTalkingSmsDeliveryServiceImpl implements SmsDeliveryService 
                     .body(form)
                     .retrieve()
                     .body(String.class);
-            log.info("Africa's Talking SMS queued to {}: {}", to, body);
+            log.info("SMS queued");
         } catch (Exception ex) {
-            log.error("Africa's Talking SMS failed for {}: {}", to, ex.getMessage());
-            log.info("SMS fallback log [{}]: {}", to, message);
+            log.error("SMS provider failed");
+
         }
     }
 

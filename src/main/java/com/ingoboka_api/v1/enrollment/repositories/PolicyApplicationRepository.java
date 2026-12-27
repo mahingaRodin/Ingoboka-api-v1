@@ -13,6 +13,11 @@ public interface PolicyApplicationRepository extends JpaRepository<PolicyApplica
 
     List<PolicyApplication> findByCitizenProfileIdOrderBySubmittedAtDesc(UUID citizenProfileId);
 
+    Page<PolicyApplication> findByOrganizationIdAndConsentActorOrderBySubmittedAtDesc(
+            UUID organizationId, UUID actor, Pageable pageable);
+    Page<PolicyApplication> findByOrganizationIdAndConsentActorAndStatusOrderBySubmittedAtDesc(
+            UUID organizationId, UUID actor, ApplicationStatus status, Pageable pageable);
+
     Page<PolicyApplication> findByCitizenProfileIdOrderBySubmittedAtDesc(
             UUID citizenProfileId, Pageable pageable);
 
