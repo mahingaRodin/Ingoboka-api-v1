@@ -15,7 +15,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,6 +27,11 @@ env:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -42,7 +47,25 @@ jobs:
           distribution: temurin
 
       - name: Build and test
-        run: ./mvnw clean verify -B -Dintegration=true
+        run: |
+          set -euo pipefail
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          pg=$(docker run --rm -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD \
+            -e POSTGRES_USER=ingoboka -e POSTGRES_DB=ingoboka postgres:16-alpine)
+          trap 'docker stop "$pg" >/dev/null' EXIT
+          timeout 60 bash -c 'until docker exec "$1" pg_isready -h 127.0.0.1 -U ingoboka -d ingoboka; do sleep 2; done' _ "$pg"
+          ./mvnw clean verify -B -Dintegration=true -Dintegration.local=true "-Dintegration.jdbc.password=$POSTGRES_PASSWORD"
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in Path("target/surefire-reports").glob("TEST-*.xml")]
+          count = sum(int(s.get("tests")) for s in suites if s.get("name").endswith("IntegrationTest"))
+          skipped = sum(int(s.get("skipped")) for s in suites)
+          print(f"{count} integration tests, {skipped} skipped tests overall")
+          if not count or skipped:
+              raise SystemExit("Expected integration coverage and zero skipped tests")
+          PY
 
       - name: Upload Test Reports
         if: failure()
@@ -51,41 +74,56 @@ jobs:
           name: surefire-reports
           path: target/surefire-reports/
 
-      - name: Build Docker image (sanity check)
-        run: docker build -t ingoboka-api:${{ github.sha }} .
+      - name: Build and verify the deployment bundle
+        run: |
+          set -euo pipefail
+          image="ingoboka-api:$GITHUB_SHA"
+          docker build -t "$image" .
+          mkdir bundle
+          cp deploy/nginx.conf deploy/activate-image.sh bundle/
+          sed 's|^    image: ${ECR_REGISTRY}.*|    image: ingoboka-api:'"$GITHUB_SHA"'|' deploy/docker-compose.yml > bundle/docker-compose.yml
+          docker compose -f bundle/docker-compose.yml config --images | grep -Fx "$image"
+          docker image inspect --format '{{.Id}}' "$image" > bundle/image.id
+          docker save "$image" | gzip -1 > bundle/api.tar.gz
+          bash -n bundle/activate-image.sh
+          tar -cf deployment.tar -C bundle .
+          sha256sum deployment.tar > deployment.tar.sha256
+
+      - name: Pass verified image to deployment
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-${{ github.run_id }}
+          path: deployment.tar*
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
 
   deploy:
     needs: build-and-test
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          persist-credentials: false
-
-      - name: Prepare deploy configs
-        run: |
-          set -euo pipefail
-          mkdir -p bundle
-          # Copy only deployment manifests (never send local .env)
-          cp deploy/docker-compose.yml bundle/
-          cp deploy/nginx.conf bundle/
-          tar -czf deploy-configs.tar.gz -C bundle .
+          name: release-${{ github.run_id }}
 
       - name: Copy deployment files to EC2
-        uses: appleboy/scp-action@v0.1.7
+        uses: appleboy/scp-action@917f8b81dfc1ccd331fef9e2d61bdc6c8be94634 # v0.1.7
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USERNAME }}
           key: ${{ secrets.EC2_SSH_KEY }}
           port: 22
           timeout: 60s
-          source: deploy-configs.tar.gz
+          command_timeout: 15m
+          source: "deployment.tar,deployment.tar.sha256"
           target: ${{ env.REMOTE_DEPLOY_DIR }}
           overwrite: true
 
       - name: Deploy on EC2 with Docker Compose
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USERNAME }}
@@ -94,44 +132,8 @@ jobs:
           timeout: 60s
           command_timeout: 10m
           script: |
-            set -euo pipefail
-            DEPLOY_DIR="${{ env.REMOTE_DEPLOY_DIR }}"
-            cd "$DEPLOY_DIR"
-
-            # Untar updated configs
-            if [ -f deploy-configs.tar.gz ]; then
-              tar -xzf deploy-configs.tar.gz
-              rm -f deploy-configs.tar.gz
-            fi
-
-            if [ ! -f .env ]; then
-              echo "ERROR: .env missing on EC2 server in $DEPLOY_DIR. Create it before deploying."
-              exit 1
-            fi
-
-            # Prefer docker group; fall back to sudo
-            if docker info >/dev/null 2>&1; then
-              DC="docker compose"
-            else
-              DC="sudo docker compose"
-            fi
-
-            echo "Pulling latest image and updating containers..."
-            $DC pull api || true
-            $DC up -d --remove-orphans
-            $DC ps
-
-            echo "Verifying API health via Nginx on port 80..."
-            for i in $(seq 1 30); do
-              if curl -sf http://127.0.0.1/actuator/health >/dev/null 2>&1; then
-                echo "API is healthy!"
-                curl -s http://127.0.0.1/actuator/health || true
-                exit 0
-              fi
-              echo "Waiting for health check (attempt $i/30)..."
-              sleep 5
-            done
-
-            echo "ERROR: health check did not pass in time."
-            $DC logs --tail=80 api || true
-            exit 1
+            set -eu
+            cd "${{ env.REMOTE_DEPLOY_DIR }}"
+            sha256sum -c deployment.tar.sha256
+            tar -xf deployment.tar ./activate-image.sh
+            bash ./activate-image.sh "${{ github.sha }}"
