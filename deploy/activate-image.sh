@@ -20,6 +20,19 @@ actual=$("${docker_cmd[@]}" inspect --format '{{.Image}}' ingoboka-api)
 [[ "$actual" == "$expected" ]] || { echo "Running API image mismatch"; exit 1; }
 # Re-resolve the new API container address and remount the Nginx config.
 "${compose[@]}" up -d --no-deps --force-recreate nginx
-curl -fsS --retry 15 --retry-connrefused --retry-delay 4 http://127.0.0.1/actuator/health >/dev/null
+# Nginx can reset an accepted connection before its workers are ready.
+for attempt in {1..16}; do
+  if response=$(curl -fsS --connect-timeout 2 --max-time 5 -w '%{http_code}' http://127.0.0.1/actuator/health) \
+    && [[ "$response" == *200 ]] \
+    && grep -Eq '"status"[[:space:]]*:[[:space:]]*"UP"' <<< "$response"; then
+    break
+  fi
+  if (( attempt == 16 )); then
+    echo "API did not return HTTP 200 and UP through Nginx" >&2
+    exit 1
+  fi
+  echo "Waiting for Nginx health check (attempt $attempt/16)"
+  sleep 4
+done
 echo "Healthy API verified for $1 ($actual)"
 rm -f api.tar.gz deployment.tar deployment.tar.sha256 image.id
