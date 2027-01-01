@@ -15,7 +15,7 @@ expected=$(cat image.id)
 tar -xf deployment.tar ./docker-compose.yml ./nginx.conf
 compose=("${docker_cmd[@]}" compose -f docker-compose.yml)
 "${compose[@]}" config --images | grep -Fx "$image"
-"${compose[@]}" up -d --pull never --wait --wait-timeout 270 api
+"${compose[@]}" up -d --pull never --wait --wait-timeout 270 api ussd-sandbox
 actual=$("${docker_cmd[@]}" inspect --format '{{.Image}}' ingoboka-api)
 [[ "$actual" == "$expected" ]] || { echo "Running API image mismatch"; exit 1; }
 # Re-resolve the new API container address and remount the Nginx config.
@@ -34,5 +34,10 @@ for attempt in {1..16}; do
   echo "Waiting for Nginx health check (attempt $attempt/16)"
   sleep 4
 done
+menu=$(curl -fsS --max-time 10 http://127.0.0.1/api/v1/ussd/callback \
+  --data-urlencode "serviceCode=*384*36408#" --data-urlencode "sessionId=release-$1" \
+  --data-urlencode "phoneNumber=+250780000001" --data-urlencode "text=")
+[[ "$menu" == "CON Ingoboka DEMO"* ]] || { echo "Sandbox callback failed"; exit 1; }
+echo "Isolated USSD menu verified"
 echo "Healthy API verified for $1 ($actual)"
 rm -f api.tar.gz deployment.tar deployment.tar.sha256 image.id

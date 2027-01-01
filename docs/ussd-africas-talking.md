@@ -1,124 +1,15 @@
-# USSD channel — Africa's Taking sandbox (*477#)
+# Africa's Talking USSD sandbox
 
-**Status:** DEMO / SANDBOX  
-Ingoboka is a distribution platform. This USSD flow does **not** sell commercial insurance unless a licensed insurer has approved the product.
+In Sandbox > USSD > Service Codes, select *384*36408# and update the callback to http://51.20.128.107/api/v1/ussd/callback. Leave Events unchanged. Use the simulator in the same account. The code *477# belongs to local rehearsals only. Use fictional test numbers only over HTTP. Never enter personal data, keys or PINs. Use HTTPS and authenticated callbacks before any live integration.
 
-## What was built
+## Menu
 
-Thin adapter:
+The first response is CON Ingoboka DEMO with six options. Choose 6 then 2 for English. Choose 1 to view the accident product, 2 for the sample wallet, 3 for simulated payment, 4 for sample registration or 5 for help. At a confirmation, press 1 to confirm or 9 to cancel. Press 0 to return from a prompt.
 
-```text
-Africa's Talking  →  POST /api/v1/ussd/callback  →  UssdOrchestrator  →  existing services
-```
+This stateless sandbox replays cumulative input. Every user sees the same fictional examples. No actual registrations, policies, payments or messages are created. For the separate database-backed local demo see [the runbook](DEMO_RUNBOOK.md).
 
-No insurance rules live in the controller.
+## Operations
 
-## Main menu (Kinyarwanda + English labels)
+Only the exact Nginx callback path goes to the sandbox container. It has no published port, no production credentials and only an internal network. The production Spring controller stays disabled. Deployment checks the menu after Nginx starts.
 
-```text
-CON Ingoboka *477#
-1. Serivise z'ubwishingizi     (Available insurance services)
-2. Ubwishingizi bwange         (My policies)
-3. Ishyura ubwishingizi        (Pay premium)
-4. Kwiyandikisha               (Register family / business)
-5. Saba ubufasha               (Help)
-```
-
-## No login
-
-- Identity = **MSISDN** from the network (`phoneNumber` from Africa's Taking).
-- Register family or business once → SMS confirmation with reference.
-- Re-register attempt → `Already registered` + reference.
-- Creates a citizen user + profile + DATA_PROCESSING consent under the hood so policies/payments work.
-
-## Endpoints
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| POST | `/api/v1/ussd/callback` | Africa's Taking form callback (`sessionId`, `phoneNumber`, `serviceCode`, `text`) |
-| POST | `/api/v1/ussd/simulate` | Same logic for Postman / local demo |
-
-Optional header: `X-Ussd-Api-Key` (required if `USSD_GATEWAY_API_KEY` is set).
-
-Response is plain text starting with `CON` (continue) or `END` (close).
-
-## Africa's Talking setup
-
-1. Create an [Africa's Talking](https://account.africastalking.com/) sandbox app.
-2. Create a USSD channel / service code (sandbox may assign a code; map product shortcode story to `*477#` in your demo narrative).
-3. Set callback URL to:
-
-```text
-https://YOUR_PUBLIC_HOST:8085/api/v1/ussd/callback
-```
-
-4. Ensure the server is reachable from the internet (your Kamatera host is fine).
-5. Add to `/opt/ingoboka/deploy/.env`:
-
-```env
-USSD_ENABLED=true
-USSD_SERVICE_CODE=*477#
-USSD_GATEWAY_API_KEY=optional-shared-secret
-USSD_SESSION_STORAGE=redis
-```
-
-6. Redeploy API so Flyway runs `V21__ussd_registrations.sql`.
-
-## Local / Postman simulator
-
-```bash
-# Open session (main menu)
-curl -s -X POST "http://localhost:8085/api/v1/ussd/simulate" \
-  -d "sessionId=demo1&phoneNumber=+250780000099&text="
-
-# Register family
-curl -s -X POST "http://localhost:8085/api/v1/ussd/simulate" \
-  -d "sessionId=demo1&phoneNumber=+250780000099&text=4"
-curl -s -X POST "http://localhost:8085/api/v1/ussd/simulate" \
-  -d "sessionId=demo1&phoneNumber=+250780000099&text=4*1"
-curl -s -X POST "http://localhost:8085/api/v1/ussd/simulate" \
-  -d "sessionId=demo1&phoneNumber=+250780000099&text=4*1*Aline%20Uwase"
-curl -s -X POST "http://localhost:8085/api/v1/ussd/simulate" \
-  -d "sessionId=demo1&phoneNumber=+250780000099&text=4*1*Aline%20Uwase*Gasabo"
-```
-
-### SMS to the handset (not log-only)
-
-By default SMS is **logged only** (`SMS [+250...]: ...` in API logs) because no SMS provider is enabled.
-
-To deliver registration SMS to the phone via **Africa's Talking** (same account as USSD):
-
-1. In AT dashboard → **SMS** → enable sandbox (or live app).
-2. **Sandbox only:** whitelist the test MSISDN under SMS → Sandbox → Phone Numbers.
-3. On the server `deploy/.env`:
-
-```env
-AFRICASTALKING_SMS_ENABLED=true
-AFRICASTALKING_USERNAME=sandbox
-AFRICASTALKING_API_KEY=atsk_...
-AFRICASTALKING_SMS_API_URL=https://api.sandbox.africastalking.com/version1/messaging
-MTN_BULK_SMS_ENABLED=false
-```
-
-4. Redeploy (`docker compose up -d --force-recreate api`) and register again — logs should show `Africa's Talking SMS queued to +250...`.
-
-Live traffic needs a live AT app username, live API key, and
-`AFRICASTALKING_SMS_API_URL=https://api.africastalking.com/version1/messaging`
-(plus any approved sender ID in `AFRICASTALKING_SMS_FROM`).
-
-Alternative: `MTN_BULK_SMS_ENABLED=true` with MTN bulk credentials (keep AT SMS disabled).
-
-### Language (Kinyarwanda / English)
-
-Menus are a **curated bilingual catalog** (`UssdMessages`) — option **6. Choose language / Hitamo ururimi**.
-Google Translate is intentionally not called per USSD request (latency, cost, character limits, and flaky networks on feature phones). Edit the catalog when copy changes.
-
-## Demo product
-
-Fresh `DemoDataSeeder` also creates **Hospital Cash Protection** (`HC-DEMO`) marked DEMO/SANDBOX: 500 RWF/week, 2,000 RWF/day, max 30 days (described on plan/benefit text). Existing DBs that already have `DEMO_INSURER` will not re-seed — add the product via admin UI or reset demo volume if needed.
-
-## Honest gaps (master audit)
-
-Done in this slice: USSD adapter, no-login register + SMS, menus, sandbox pay initiate, Hospital Cash demo product description.
-
-Still open for later phases: structured benefit calculation engine, claim disbursement/outbox, product versioning tables, full NFIR dashboards, live AT/MTN production shortcodes.
+Test with form POST fields sessionId, phoneNumber, serviceCode and text. Encode the whole service code including the final # and the leading + in the fictional phone number. Use empty text for the first request, then cumulative values like 6 and 6*2. Expect plain text beginning with CON or END. For a generic provider greeting verify the account, assigned code, saved callback URL and provider logs.

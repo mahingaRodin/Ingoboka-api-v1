@@ -13,6 +13,22 @@ services:
         condition: service_healthy
     networks:
       - ingoboka-net
+      - sandbox-net
+
+  ussd-sandbox:
+    image: ${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG:-latest}
+    entrypoint: ["java", "-XX:-UsePerfData", "-Xmx32m", "-cp", "/sandbox", "com.ingoboka_api.v1.ussd.sandbox.SandboxCallback"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    networks: [sandbox-net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
 
   api:
     image: ${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG:-latest}
@@ -77,5 +93,7 @@ services:
       start_period: 90s
 
 networks:
+  sandbox-net:
+    internal: true
   ingoboka-net:
     driver: bridge
