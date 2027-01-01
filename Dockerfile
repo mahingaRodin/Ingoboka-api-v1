@@ -31,6 +31,10 @@ RUN apk add --no-cache wget \
 # Copy the fat JAR from the build stage.
 COPY --from=build /app/target/*.jar app.jar
 
+# Standalone USSD sandbox classpath contains no Spring or database services.
+COPY --from=build /app/target/classes/com/ingoboka_api/v1/ussd/sandbox/ /sandbox/com/ingoboka_api/v1/ussd/sandbox/
+COPY --from=build /app/target/classes/com/ingoboka_api/v1/ussd/menu/UssdMessages.class /sandbox/com/ingoboka_api/v1/ussd/menu/
+
 # Fix ownership so the non-root user can read the JAR.
 RUN chown ingoboka:ingoboka app.jar
 
